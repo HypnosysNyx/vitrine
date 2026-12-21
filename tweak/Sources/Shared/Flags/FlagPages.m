@@ -45,7 +45,7 @@ static UIViewController *martiniPage(void) {
 UIViewController *SGLabsPage(void) {
     return [[SGModPage alloc] initWithTitle:@"Labs" intro:@"Unreleased features; some do nothing on your version. Changes apply after you restart Spotify." sections:known(@[
         SGSection(nil, @[
-            SGWithSymbol(SGPageRow(@"AI Chat (Martini)", ^UIViewController *{ return martiniPage(); }), @"bubble.left.and.bubble.right"),
+            SGWithSymbol(SGIndexedPageRow(@"AI Chat (Martini)", ^UIViewController *{ return martiniPage(); }), @"bubble.left.and.bubble.right"),
         ]),
         SGSection(@"Library", @[
             SGFlagRow(@"Local files from the Files app", @"ios-feature-localfiles.documents_enabled"),
@@ -58,10 +58,6 @@ UIViewController *SGLabsPage(void) {
             SGFlagRow(@"One minute option", @"ios-feature-sleeptimer.enable_one_minute_option"),
             SGFlagRow(@"Options sheet", @"ios-feature-sleeptimer.use_options_sheet"),
         ], @"Options sheet is always on in Redesigned UI."),
-        SGSection(@"DJ", @[
-            SGFlagRow(@"Auto mix", @"ios-playlistcuration-mats.auto_mix_enabled_for_dj"),
-            SGFlagRow(@"Auto mix in the context menu", @"ios-playlistcuration-mats.dj_auto_mix_context_menu_enabled"),
-        ]),
         SGSection(@"Player", @[
             SGFlagRow(@"Snake on the cover art", @"ios-feature-cover-art-snake.enabled"),
         ]),
@@ -71,4 +67,11 @@ UIViewController *SGLabsPage(void) {
             SGFlagRow(@"Several reactions", @"ios-feature-comments.enable_multi_reactions"),
         ]),
     ]) footer:nil];
+}
+
+SGModSection *SGDJLabsSection(void) {
+    return known(@[SGSection(@"Labs", @[
+        SGFlagRow(@"Auto mix", @"ios-playlistcuration-mats.auto_mix_enabled_for_dj"),
+        SGFlagRow(@"Auto mix in the context menu", @"ios-playlistcuration-mats.dj_auto_mix_context_menu_enabled"),
+    ])]).firstObject;
 }

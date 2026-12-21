@@ -1,4 +1,3 @@
-#import "Core/SGL10n.h"
 // Home redesign: Top picks, the first shelf of cards drawn large the way the Music app draws its top shelf:
 // each card the cover edge to edge over a footer in the cover's color, 60% of the page wide so the next one
 // shows at the trailing edge.
@@ -188,6 +187,11 @@ static BOOL blocks(UICollectionViewLayout *layout, CGRect *grid, CGRect *shelf, 
 // The shelf's block takes the grid's place, kBandAbove higher (the reference's cards start 2pt above the feed's
 // top); the grid and everything between it and the shelf move down by the shelf's block, the gap above the shelf
 // (its section inset) kept between the two.
+static BOOL moves(UICollectionViewLayoutAttributes *attributes) {
+    NSInteger section = attributes.indexPath.section;
+    return section >= sg_blocksGridSection && section <= sg_blocksShelfSection;
+}
+
 static void move(UICollectionViewLayoutAttributes *attributes, CGRect grid, CGRect shelf, CGFloat before) {
     NSInteger section = attributes.indexPath.section, gridSection = sg_blocksGridSection, shelfSection = sg_blocksShelfSection;
     CGRect frame = attributes.frame;
@@ -233,9 +237,13 @@ static void move(UICollectionViewLayoutAttributes *attributes, CGRect grid, CGRe
     CGRect whole = CGRectUnion(rect, band);
     NSArray<UICollectionViewLayoutAttributes *> *all = %orig(whole);
     for (UICollectionViewLayoutAttributes *attributes in all) {
-        UICollectionViewLayoutAttributes *copy = [attributes copy];
-        move(copy, grid, shelf, before);
-        if (CGRectIntersectsRect(copy.frame, rect)) [moved addObject:copy];
+        // Only the sections move() moves are copied; the rest go out as the layout made them.
+        UICollectionViewLayoutAttributes *placed = attributes;
+        if (moves(attributes)) {
+            placed = [attributes copy];
+            move(placed, grid, shelf, before);
+        }
+        if (CGRectIntersectsRect(placed.frame, rect)) [moved addObject:placed];
     }
     SGRHomeProbeEnd(SGRHomeProbeListAttrs, began);
     return moved;
@@ -247,7 +255,7 @@ static void move(UICollectionViewLayoutAttributes *attributes, CGRect grid, CGRe
     CFTimeInterval began = SGRHomeProbeBegin();
     CGRect grid, shelf;
     CGFloat before;
-    if (blocks((UICollectionViewLayout *)self, &grid, &shelf, &before)) {
+    if (blocks((UICollectionViewLayout *)self, &grid, &shelf, &before) && moves(attributes)) {
         attributes = [attributes copy];
         move(attributes, grid, shelf, before);
     }
@@ -377,12 +385,13 @@ static void dropLarge(UICollectionView *shelf) {
     if (!shelf) shelf = NSClassFromString(@"_TtC16Home_CarouselKit29TouchCancellingCollectionView");
     UIView *content = ((UICollectionViewCell *)self).contentView.subviews.firstObject;
     // Home's sections only, as HomeSections.x tells them: a shelf on another page is not Home's top.
-    if (![NSStringFromClass(object_getClass(content)) containsString:@"Home_EvoPageImpl13HomeStructure"]) return %orig;
+    if (!SGClassNamed(object_getClass(content), @"Home_EvoPageImpl13HomeStructure")) return %orig;
     UIView *root = content.subviews.firstObject;
     NSInteger index = attributes.indexPath.section * 10000 + attributes.indexPath.item;
     UIView *list = ((UIView *)self).superview;
     while (list && ![list isKindOfClass:UICollectionView.class]) list = list.superview;
-    if (list) objc_setAssociatedObject(((UICollectionView *)list).collectionViewLayout, &kListKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UICollectionViewLayout *listLayout = ((UICollectionView *)list).collectionViewLayout;
+    if (listLayout && !objc_getAssociatedObject(listLayout, &kListKey)) objc_setAssociatedObject(listLayout, &kListKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // The heading on screen, read before the measuring sizes the cell; nil while the shelf has none to read, when
     // the model's heading for the section stands in.
     NSString *onScreen = nil;
@@ -538,8 +547,9 @@ UIControl *SGRHomeTopPicksShowAll(NSString **title) {
     if (sg_showHeading || !shelf.window) return nil;
     UIView *showAll = SGRFindByIdentifier(shelf, @"Components.UI.NavigationButtonHome", &kShowAllKey);
     __block UIControl *control = [showAll isKindOfClass:UIControl.class] ? (UIControl *)showAll : nil;
-    if (!control) SGForEachView(showAll, ^(UIView *v) {
-        if (!control && [v isKindOfClass:UIControl.class]) control = (UIControl *)v;
+    if (!control) SGFirstView(showAll, ^BOOL(UIView *v) {
+        if ([v isKindOfClass:UIControl.class]) control = (UIControl *)v;
+        return control != nil;
     });
     if (!control || showAll.bounds.size.width < 1 || !SGShownUnder(showAll, shelf)) return nil;
     if (title) *title = SGRHomeShelfTitle(shelf);
@@ -621,6 +631,7 @@ static void tintCard(UIView *card, UIImageView *cover) {
     SGRLargeCardParts *parts = objc_getAssociatedObject(card, &kPartsKey);
     UIImage *image = cover.image;
     if (!parts) return;
+    SGRHomeFridayCardChanged(card, image);
     if (!SGEnabled(SGRKeyHomeTopPicksColour)) {
         objc_setAssociatedObject(card, &kShownKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         setColor(parts, nil, NO);
@@ -764,7 +775,7 @@ BOOL SGRHomeInTopPicks(UIView *view) {
 }
 
 SGModRow *SGRHomeTopPicksRow(void) {
-    return SGWithSymbol(SGSwitchRow(SGT(@"Top picks"), @"Home's first shelf above the shortcuts, as large cards in their covers' colors", SGRKeyHomeTopPicks), @"rectangle.stack");
+    return SGWithSymbol(SGSwitchRow(@"Top picks", @"Home's first shelf above the shortcuts, as large cards in their covers' colors", SGRKeyHomeTopPicks), @"rectangle.stack");
 }
 
 %ctor {

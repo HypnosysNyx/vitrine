@@ -1,6 +1,8 @@
 #import "Core/SGL10n.h"
+#import "Core/SGLRU.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <NaturalLanguage/NaturalLanguage.h>
+#import <os/lock.h>
 #import <Security/Security.h>
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
@@ -10,11 +12,26 @@
 #import "Shared/LocalFiles/LocalFiles.h"
 #import "Headers/SPTPlayer.h"
 #import "LyricsTranslation.h"
+#import "SGTranslationCodes.h"
 
-static NSString *const kDefaultPrompt =
-    @"Translate the lines of this song into {language}: exactly {count} translations, one per input line and in "
-    @"the same order. Translate the meaning naturally, keep each line short like a lyric, and keep an empty line "
-    @"empty. A line already in {language} stays as it is.";
+// The prompt's frame, which every style keeps: the placeholders, one translation a line, an empty line kept
+// empty. Only the sentence between says how to translate. Macros, so each style is one literal.
+#define kPromptHead @"Translate the lines of this song into {language}: exactly {count} translations, one per input line and in the same order. "
+#define kPromptTail @" A line already in {language} stays as it is."
+// The prompt editor's Style menu, Natural being the default.
+static NSString *const kPromptStyles[] = {@"Natural", @"Literal", @"Singable", @"Casual"};
+static NSString *const kPromptStyleTexts[] = {
+    kPromptHead @"Translate the meaning naturally, keep each line short like a lyric, and keep an empty line empty." kPromptTail,
+    kPromptHead @"Translate each line as closely to its own words and images as still reads correctly, rather than "
+                @"smoothing it, and keep an empty line empty." kPromptTail,
+    kPromptHead @"Translate so each line could be sung to the same melody: keep its rhythm and about its number of "
+                @"syllables, rhyme where the original rhymes if the meaning allows, and keep an empty line empty." kPromptTail,
+    kPromptHead @"Translate the meaning in everyday spoken words, the way a friend would say it, keep each line short "
+                @"like a lyric, and keep an empty line empty." kPromptTail,
+};
+_Static_assert(sizeof(kPromptStyles) == sizeof(kPromptStyleTexts), "a name for each style");
+// Natural, written once, so the Style menu's check and Reset cannot drift apart.
+#define kDefaultPrompt kPromptStyleTexts[0]
 static NSString *const kDefaultBatchPrompt =
     @"Translate the lyrics of these {count} songs into {language}. Translate the meaning naturally as sung, "
     @"keep each line short like a lyric, and keep empty lines empty. Lines already in {language} stay as they are. "
@@ -41,6 +58,13 @@ typedef struct {
     NSMutableURLRequest *(*request)(NSString *model, NSString *prompt, NSString *key, BOOL plain);
     // The answer's text, or nil and in `stopped` why the model stopped short.
     NSString *(*answer)(NSDictionary *reply, NSString *speaker, NSString **stopped);
+    // A machine translator instead (none of the fields above but the names and the key's): it takes the lines
+    // themselves, at most `perRequest` a request, into the language its code names, with no model or prompt.
+    NSUInteger perRequest;
+    size_t (*targetCode)(const char *tag, char *out, size_t size);
+    NSMutableURLRequest *(*machineRequest)(NSArray<NSString *> *texts, NSString *target, NSString *key);
+    // The translations in the order the texts went, or nil when the reply does not hold them.
+    NSArray *(*translated)(NSDictionary *reply);
 } SGAIProvider;
 
 static NSString *filtered(NSString *speaker) { return [NSString stringWithFormat:SGT(@"%@'s filters blocked this song's lyrics."), speaker]; }
@@ -84,7 +108,7 @@ static NSDictionary *linesSchema(void) {
 }
 
 static NSString *geminiThinkingLevel(void) {
-    // Only the menu's levels: a stored "minimal" from an early build of this row would make 3.8 Flash answer 400 every ask.
+    // Only the menu's levels: a stored "minimal" from an early build of this row would make Gemini 3/4 answer 400 every ask.
     NSString *level = [NSUserDefaults.standardUserDefaults stringForKey:SGKeyAIThinking];
     return [@[@"medium", @"high"] containsObject:level] ? level : @"low";
 }
@@ -127,14 +151,15 @@ static NSString *geminiAnswer(NSDictionary *reply, NSString *speaker, NSString *
     if (![parts isKindOfClass:NSArray.class]) return nil;
     for (id part in parts) {
         if ([part isKindOfClass:NSDictionary.class]) {
-            NSNumber *thought = part[@"thought"];
-            if (thought && [thought boolValue]) continue;
+            id thought = part[@"thought"];
+            if ([thought respondsToSelector:@selector(boolValue)] && [thought boolValue]) continue;
             NSString *t = string(part[@"text"]);
             if (t.length) return t;
         }
     }
     for (NSInteger i = (NSInteger)parts.count - 1; i >= 0; i--) {
         id part = parts[i];
+        if (![part isKindOfClass:NSDictionary.class]) continue;
         NSString *t = string(part[@"text"]);
         if (t.length) return t;
     }
@@ -214,13 +239,49 @@ static NSString *anthropicAnswer(NSDictionary *reply, NSString *speaker, NSStrin
     return text.length ? text : nil;
 }
 
+// DeepL: /v2/translate, the key in Authorization. A Free plan's key ends in ":fx" and works only on api-free.
+// preserve_formatting, or DeepL capitalizes a lyric line and ends it with a full stop as if it were a sentence.
+static NSMutableURLRequest *deeplRequest(NSArray<NSString *> *texts, NSString *target, NSString *key) {
+    NSString *host = [key hasSuffix:@":fx"] ? @"api-free.deepl.com" : @"api.deepl.com";
+    NSMutableURLRequest *request = post([NSString stringWithFormat:@"https://%@/v2/translate", host],
+                                        @{@"text": texts, @"target_lang": target, @"preserve_formatting": @YES});
+    [request setValue:[@"DeepL-Auth-Key " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
+    return request;
+}
+
+// The `field` string of each item of the array at `path`, or nil when the array or any item's string is missing.
+static NSArray *textsAt(NSDictionary *reply, NSArray *path, NSString *field) {
+    NSArray *items = dig(reply, path);
+    if (![items isKindOfClass:NSArray.class]) return nil;
+    NSMutableArray *texts = [NSMutableArray arrayWithCapacity:items.count];
+    for (id item in items) {
+        NSString *text = string(dig(item, @[field]));
+        if (!text) return nil;
+        [texts addObject:text];
+    }
+    return texts;
+}
+
+static NSArray *deeplTranslated(NSDictionary *reply) { return textsAt(reply, @[@"translations"], @"text"); }
+
+// Google Cloud Translation, Basic (v2): the key in x-goog-api-key rather than the URL, so it never reaches a log
+// that records URLs. format text, or the answer comes back with HTML entities.
+static NSMutableURLRequest *googleRequest(NSArray<NSString *> *texts, NSString *target, NSString *key) {
+    NSMutableURLRequest *request = post(@"https://translation.googleapis.com/language/translate/v2",
+                                        @{@"q": texts, @"target": target, @"format": @"text"});
+    [request setValue:key forHTTPHeaderField:@"x-goog-api-key"];
+    return request;
+}
+
+static NSArray *googleTranslated(NSDictionary *reply) { return textsAt(reply, @[@"data", @"translations"], @"translatedText"); }
+
 static const SGAIProvider kProviders[] = {
     {@"gemini", @"Gemini", @"Google", @"Vitrine.Gemini",
      @"Translate with Gemini sends the song's lyrics to Google, on your own key from Google AI Studio. The key stays on this iPhone.",
      @"Answer with a JSON array of the {count} translations as strings.",
-     // A pinned id first, the one users report working. gemini-flash-latest follows each Flash release, preview
-     // ones included, with notice only by email to the key's owner, so it is offered but not the default.
-     {@"gemini-3.8-flash", @"gemini-3.5-flash-lite", @"gemini-flash-latest"}, {@"3.8 Flash", @"3.5 Flash-Lite", @"Flash (latest)"},
+     // Default to Gemini Helium (GA 2026-12-18, free tier, succeeds 4 Hydrogen), then 4 Hydrogen, 3.6 Flash (fastest
+     // reliable GA Flash) and 3.5 Flash Lite (fastest overall).
+     {@"gemini-helium", @"gemini-4-hydrogen", @"gemini-3.6-flash", @"gemini-3.5-flash-lite"}, {@"Helium (Recommended)", @"4 Hydrogen", @"3.6 Flash", @"3.5 Flash Lite"},
      YES, {@"thinking"}, geminiRequest, geminiAnswer},
     {@"openai", @"OpenAI-compatible", nil, @"Vitrine.OpenAI",
      @"Sends the song's lyrics to the server below: OpenAI's own unless you name another, such as OpenRouter, or an "
@@ -236,6 +297,15 @@ static const SGAIProvider kProviders[] = {
      // effort, so its first request comes back once and is sent plain.
      {@"claude-haiku-4-5", @"claude-sonnet-4-6"}, {@"Haiku 4.5", @"Sonnet 4.6"},
      NO, {@"output_config", @"effort", @"json_schema"}, anthropicRequest, anthropicAnswer},
+    // The machine translators: each line goes on its own, so they are quick and cheap but blind to the song's sense.
+    {@"deepl", @"DeepL", @"DeepL", @"Vitrine.DeepL",
+     @"Translate with DeepL sends the song's lyrics to DeepL, on your own API key from your DeepL account (Free or Pro). The key stays on this iPhone.",
+     nil, {nil}, {nil}, NO, {nil}, NULL, NULL,
+     50, SGDeepLTargetCode, deeplRequest, deeplTranslated},
+    {@"google", @"Google Translate", @"Google", @"Vitrine.GoogleTranslate",
+     @"Translate with Google Translate sends the song's lyrics to Google, on your own Cloud Translation API key from the Google Cloud console. The key stays on this iPhone.",
+     nil, {nil}, {nil}, NO, {nil}, NULL, NULL,
+     128, SGGoogleTargetCode, googleRequest, googleTranslated},
 };
 static const NSUInteger kProviderCount = sizeof(kProviders) / sizeof(kProviders[0]);
 
@@ -250,6 +320,9 @@ static const SGAIProvider *chosen(void) {
 }
 
 static BOOL isOpenAI(const SGAIProvider *p) { return [p->tag isEqualToString:@"openai"]; }
+static BOOL isMachine(const SGAIProvider *p) { return p->machineRequest != NULL; }
+// Whether the provider has the model it needs: a machine translator needs none.
+static BOOL hasModel(const SGAIProvider *p, NSString *modelID) { return isMachine(p) || modelID; }
 
 static NSString *serverHost(void) {
     return [NSURL URLWithString:openAIServer() ?: @""].host;
@@ -267,24 +340,66 @@ static NSDictionary *keyQuery(const SGAIProvider *p, NSString *account) {
              (__bridge id)kSecAttrService: p->service, (__bridge id)kSecAttrAccount: account};
 }
 
+static os_unfair_lock sg_secretLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSString *, id> *sg_secretCache;
+
+static NSString *secretCacheKey(const SGAIProvider *p, NSString *account) {
+    return [NSString stringWithFormat:@"%@/%@", p->service, account];
+}
+
 static NSString *storedSecret(const SGAIProvider *p, NSString *account) {
+    NSString *cacheKey = secretCacheKey(p, account);
+    os_unfair_lock_lock(&sg_secretLock);
+    id cached = sg_secretCache[cacheKey];
+    os_unfair_lock_unlock(&sg_secretLock);
+    if (cached) return cached == NSNull.null ? nil : cached;
+
     NSMutableDictionary *query = [keyQuery(p, account) mutableCopy];
     query[(__bridge id)kSecReturnData] = @YES;
     query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef data = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &data) != errSecSuccess || !data) return nil;
-    NSString *value = [[NSString alloc] initWithData:(__bridge_transfer NSData *)data encoding:NSUTF8StringEncoding];
-    return value.length ? value : nil;
+    NSString *value = nil;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &data);
+    if (status == errSecSuccess && data) {
+        NSString *read = [[NSString alloc] initWithData:(__bridge_transfer NSData *)data encoding:NSUTF8StringEncoding];
+        if (read.length) value = read;
+    } else if (data) {
+        CFRelease(data);
+    }
+    if (status == errSecSuccess || status == errSecItemNotFound) {
+        os_unfair_lock_lock(&sg_secretLock);
+        if (!sg_secretCache) sg_secretCache = [NSMutableDictionary dictionary];
+        sg_secretCache[cacheKey] = value ? [value copy] : NSNull.null;
+        os_unfair_lock_unlock(&sg_secretLock);
+    }
+    return value;
 }
 
 static void storeSecret(const SGAIProvider *p, NSString *account, NSString *value) {
     SecItemDelete((__bridge CFDictionaryRef)keyQuery(p, account));
-    if (!value.length) return;
+    NSString *cacheKey = secretCacheKey(p, account);
+    os_unfair_lock_lock(&sg_secretLock);
+    if (!sg_secretCache) sg_secretCache = [NSMutableDictionary dictionary];
+    if (!value.length) {
+        sg_secretCache[cacheKey] = NSNull.null;
+        os_unfair_lock_unlock(&sg_secretLock);
+        return;
+    }
+    os_unfair_lock_unlock(&sg_secretLock);
     NSMutableDictionary *item = [keyQuery(p, account) mutableCopy];
     item[(__bridge id)kSecValueData] = [value dataUsingEncoding:NSUTF8StringEncoding];
     item[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
     OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
-    if (status != errSecSuccess) SGLog(@"ai: the %@ %@ could not be kept (%d)", p->tag, account, (int)status);
+    if (status != errSecSuccess) {
+        SGLog(@"ai: the %@ %@ could not be kept (%d)", p->tag, account, (int)status);
+        os_unfair_lock_lock(&sg_secretLock);
+        [sg_secretCache removeObjectForKey:cacheKey];
+        os_unfair_lock_unlock(&sg_secretLock);
+    } else {
+        os_unfair_lock_lock(&sg_secretLock);
+        sg_secretCache[cacheKey] = [value copy];
+        os_unfair_lock_unlock(&sg_secretLock);
+    }
 }
 
 
@@ -315,7 +430,16 @@ static NSString *modelIDIn(NSString *text, const SGAIProvider *p) {
 }
 
 static NSString *model(const SGAIProvider *p) {
-    return modelIDIn(storedString(modelKey(p)), p) ?: p->models[0];
+    if (isMachine(p)) return nil;
+    NSString *stored = modelIDIn(storedString(modelKey(p)), p);
+    if ([p->tag isEqualToString:@"gemini"] &&
+        ([stored isEqualToString:@"gemini-2.5-flash-lite"] ||
+         [stored isEqualToString:@"gemini-2.5-flash"] ||
+         [stored isEqualToString:@"gemini-3.8-flash"])) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:modelKey(p)];
+        return p->models[0];
+    }
+    return stored ?: p->models[0];
 }
 
 static NSString *promptTemplate(void) {
@@ -408,7 +532,7 @@ static NSString *fingerprint(NSString *text) {
 
 BOOL SGAITranslatorReady(void) {
     const SGAIProvider *p = chosen();
-    return storedSecret(p, kKeyAccount) && model(p) && (!isOpenAI(p) || openAIServer());
+    return storedSecret(p, kKeyAccount) && hasModel(p, model(p)) && (!isOpenAI(p) || openAIServer());
 }
 
 NSString *SGAITranslatorName(void) {
@@ -467,7 +591,7 @@ NSString *SGLyricsTranslationTarget(void) {
 
 NSURLRequest *SGAITranslationRequest(NSString *provider, NSString *modelID, NSString *prompt, NSString *key, BOOL plain) {
     const SGAIProvider *p = providerFor(provider);
-    return p && modelID && key ? p->request(modelID, prompt, key, plain) : nil;
+    return p && p->request && modelID && key ? p->request(modelID, prompt, key, plain) : nil;
 }
 
 // The lines out of an answer: a bare array or {"lines": [...]}, whichever the request forced or the prompt asked
@@ -492,7 +616,7 @@ NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger s
     NSString *who = speaker(p);
     NSDictionary *reply = [root isKindOfClass:NSDictionary.class] ? root : nil;
     NSString *stopped = nil;
-    NSArray *lines = status == 200 ? linesIn(p->answer(reply, who, &stopped)) : nil;
+    NSArray *lines = status == 200 && p->answer ? linesIn(p->answer(reply, who, &stopped)) : nil;
     if (lines.count == count) {
         NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:count];
         for (id line in lines) [clean addObject:[line isKindOfClass:NSString.class] ? line : @""];
@@ -502,17 +626,22 @@ NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger s
     NSString *says = string(dig(reply, @[@"error", @"message"])) ?: string(reply[@"error"]);
     if (error) {
         *problem = error.code == NSURLErrorTimedOut
-            ? [NSString stringWithFormat:SGT(@"%@ timed out. Try a longer timeout on the Lyrics page."), who]
-            : [NSString stringWithFormat:SGT(@"%@ could not be reached."), who];
+            ? [NSString stringWithFormat:@"%@ timed out. Try a longer timeout or a faster model in Mod Settings > Lyrics.", who]
+            : [NSString stringWithFormat:@"%@ could not be reached.", who];
     } else if (status == 401 || status == 403 || (status == 400 && [says localizedCaseInsensitiveContainsString:@"API key"])) {
-        *problem = [NSString stringWithFormat:SGT(@"%@ turned the key down. Check it on the Lyrics page."), who];
-    } else if (status == 400 || status == 404) {
-        *problem = says.length ? [NSString stringWithFormat:SGT(@"%@ did not take the request: %@"), who, says]
-                               : [NSString stringWithFormat:SGT(@"%@ did not take the request (%ld)."), who, (long)status];
+        *problem = [NSString stringWithFormat:@"%@ turned the key down. Check it in Mod Settings > Lyrics.", who];
+    } else if (status == 404) {
+        *problem = says.length ? [NSString stringWithFormat:@"%@ did not take the request: %@. This model may be retired; choose another model in Mod Settings > Lyrics.", who, says]
+                               : [NSString stringWithFormat:@"The selected model was not found on %@. Choose an active model in Mod Settings > Lyrics.", who];
+    } else if (status == 400) {
+        *problem = says.length ? [NSString stringWithFormat:@"%@ did not take the request: %@", who, says]
+                               : [NSString stringWithFormat:@"%@ did not take the request (%ld).", who, (long)status];
     } else if (status == 429) {
-        *problem = [NSString stringWithFormat:SGT(@"%@'s limit for this key is reached for now."), who];
+        *problem = [NSString stringWithFormat:@"%@'s limit for this key is reached for now. Wait a moment, or switch to a lighter model in Mod Settings > Lyrics.", who];
+    } else if (status == 503) {
+        *problem = [NSString stringWithFormat:@"%@ is busy experiencing high demand for this model right now. Try again in a moment, or choose another model in Mod Settings > Lyrics.", who];
     } else if (status >= 500) {
-        *problem = [NSString stringWithFormat:SGT(@"%@ is busy right now. Try again in a minute."), who];
+        *problem = [NSString stringWithFormat:@"%@ is busy right now. Try again in a minute, or choose another model in Mod Settings > Lyrics.", who];
     } else if (status != 200) {
         *problem = [NSString stringWithFormat:SGT(@"%@ did not translate the song (%ld)."), who, (long)status];
     } else if (stopped) {
@@ -526,25 +655,84 @@ NSArray<NSString *> *SGAITranslationsIn(NSString *provider, id root, NSInteger s
     return nil;
 }
 
+NSString *SGLyricsErrorTitle(NSString *error) {
+    if (!error.length) return @"Translation Failed";
+    if ([error hasPrefix:@"Download "]) return @"Language Not Downloaded";
+    if ([error localizedCaseInsensitiveContainsString:@"rate limit"] || [error localizedCaseInsensitiveContainsString:@"limit for this key"] ||
+        [error localizedCaseInsensitiveContainsString:@"quota"] || [error containsString:@"429"]) {
+        return @"Rate Limit Exceeded";
+    }
+    if ([error localizedCaseInsensitiveContainsString:@"turned the key down"] || [error localizedCaseInsensitiveContainsString:@"rejected API key"] ||
+        [error localizedCaseInsensitiveContainsString:@"API key"] || [error localizedCaseInsensitiveContainsString:@"invalid x-api-key"] ||
+        [error containsString:@"401"] || [error containsString:@"403"]) {
+        return @"Invalid API Key";
+    }
+    if ([error localizedCaseInsensitiveContainsString:@"not found"] || [error localizedCaseInsensitiveContainsString:@"retired"] || [error containsString:@"404"]) {
+        return @"Model Unavailable";
+    }
+    if ([error localizedCaseInsensitiveContainsString:@"busy"] || [error localizedCaseInsensitiveContainsString:@"demand"] ||
+        [error containsString:@"503"] || [error containsString:@"500"]) {
+        return @"Service Busy";
+    }
+    if ([error localizedCaseInsensitiveContainsString:@"timed out"] || [error localizedCaseInsensitiveContainsString:@"timeout"] || [error containsString:@"408"]) {
+        return @"Request Timed Out";
+    }
+    if ([error localizedCaseInsensitiveContainsString:@"could not be reached"] || [error localizedCaseInsensitiveContainsString:@"Could not reach"] ||
+        [error localizedCaseInsensitiveContainsString:@"connection"]) {
+        return @"Connection Error";
+    }
+    return @"Translation Failed";
+}
+
+// Keep the provider's raw response out of the UI. Classify it before translating
+// so the Settings button and error category remain identical in every language.
+NSString *SGLyricsErrorAdvice(NSString *error) {
+    if (!error.length || !SGUseSimplifiedChinese()) return nil;
+    if ([error hasPrefix:@"Add a "] && [error hasSuffix:@" in Mod Settings > Lyrics first."]) {
+        NSRange key = [error rangeOfString:@" API key"];
+        if (key.location != NSNotFound && key.location > 6) {
+            NSString *provider = [error substringWithRange:NSMakeRange(6, key.location - 6)];
+            return [NSString stringWithFormat:SGT(@"Add a %@ API key%@ in Mod Settings > Lyrics first."), SGT(provider),
+                    [error containsString:@" and choose a model"] ? SGT(@" and choose a model") : @""];
+        }
+    }
+    if ([error hasPrefix:@"Set up "] && [error hasSuffix:@" in Mod Settings"])
+        return SGT(@"Configure the translator in Mod Settings > Lyrics.");
+    if ([error containsString:@"quota for this key is used up"])
+        return SGT(@"The translation quota for this billing period is exhausted.");
+    if ([error containsString:@"cannot translate into"])
+        return SGT(@"This translator does not support the selected language.");
+    NSString *title = SGLyricsErrorTitle(error);
+    if ([title isEqualToString:@"Invalid API Key"]) return SGT(@"Check the API key in Mod Settings > Lyrics.");
+    if ([title isEqualToString:@"Model Unavailable"]) return SGT(@"Choose an active model in Mod Settings > Lyrics.");
+    if ([title isEqualToString:@"Rate Limit Exceeded"]) return SGT(@"Wait a moment before trying again or check your quota.");
+    if ([title isEqualToString:@"Service Busy"]) return SGT(@"Try again later or choose another model.");
+    if ([title isEqualToString:@"Request Timed Out"]) return SGT(@"Try a longer timeout in Mod Settings > Lyrics.");
+    if ([title isEqualToString:@"Connection Error"]) return SGT(@"Check your network connection and try again.");
+    if ([error containsString:@"did not take the request"]) return SGT(@"The translator rejected the request. Check its settings.");
+    return nil;
+}
+
 // The providers' advice for a busy model or a full minute's quota (408, 429, 5xx): ask again after about 1, 2
 // and 4 s, spread a little so phones do not all come back at once. A key turned down or a request that timed
 // out is not asked again. plain is the same request without the optional fields, sent once if a 400 names one.
-static void send(const SGAIProvider *p, NSURLRequest *request, NSURLRequest *plain, NSUInteger attempt,
-                 void (^finished)(NSData *data, NSInteger status, NSError *error)) {
+// qos is the retry's queue: user initiated for a song the user waits for, utility for songs translated in the background.
+static void sendAt(const SGAIProvider *p, NSURLRequest *request, NSURLRequest *plain, NSUInteger attempt, qos_class_t qos,
+                   void (^finished)(NSData *data, NSInteger status, NSError *error)) {
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         NSString *reply = status == 400 && data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
         for (NSUInteger i = 0; plain && reply && i < 4 && p->plainWhen[i]; i++) {
             if (![reply localizedCaseInsensitiveContainsString:p->plainWhen[i]]) continue;
             SGLog(@"ai: %@ turned down %@, asking without the optional fields", p->tag, p->plainWhen[i]);
-            send(p, plain, nil, attempt, finished);
+            sendAt(p, plain, nil, attempt, qos, finished);
             return;
         }
         if (attempt < 3 && !error && (status == 408 || status == 429 || status >= 500)) {
             double delay = (double)(1 << attempt) * (0.75 + arc4random_uniform(500) / 1000.0);
             SGLog(@"ai: %ld, asking again in %.1f s", (long)status, delay);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                send(p, request, plain, attempt + 1, finished);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(qos, 0), ^{
+                sendAt(p, request, plain, attempt + 1, qos, finished);
             });
             return;
         }
@@ -554,38 +742,202 @@ static void send(const SGAIProvider *p, NSURLRequest *request, NSURLRequest *pla
 
 // Per launch, by "track|language|" and then the provider, server, model, Gemini's thinking and prompt: a translation asked again
 // after any of them changed is a new one.
-static NSMutableDictionary<NSString *, NSArray<NSString *> *> *sg_done;
+// One entry a song, so a song's are forgotten together; past kKeptTranslations the least recently used song goes.
+// SavedTranslations.m keeps every translation on disk, so memory holds only the recent few.
+static SGLRU<NSString *, NSDictionary<NSString *, NSArray<NSString *> *> *> *sg_done;
+static const NSUInteger kKeptTranslations = 40;
 
 void SGLyricsForgetAITranslation(NSString *trackID, NSString *languageTag) {
     if (!trackID) {
         [sg_done removeAllObjects];
         return;
     }
-    NSString *song = [NSString stringWithFormat:@"%@|%@|", trackID, languageTag];
-    for (NSString *memo in sg_done.allKeys) if ([memo hasPrefix:song]) [sg_done removeObjectForKey:memo];
+    [sg_done removeObjectForKey:[NSString stringWithFormat:@"%@|%@|", trackID, languageTag]];
+}
+
+#pragma mark - the machine translators
+
+// The language's code for this translator, or nil when it has none.
+static NSString *machineTarget(const SGAIProvider *p, NSString *languageTag) {
+    char code[16];
+    const char *tag = languageTag.UTF8String;
+    return tag && p->targetCode(tag, code, sizeof(code)) ? [NSString stringWithUTF8String:code] : nil;
+}
+
+// Why a machine translator's request failed. A model's advice does not apply: there is none to choose.
+static NSString *machineProblem(const SGAIProvider *p, NSDictionary *reply, NSInteger status, NSError *error) {
+    NSString *who = p->name;
+    // Google's {"error": {"message": ...}}, DeepL's {"message": ...}.
+    NSString *says = string(dig(reply, @[@"error", @"message"])) ?: string(reply[@"message"]);
+    BOOL limit = [says localizedCaseInsensitiveContainsString:@"quota"] || [says localizedCaseInsensitiveContainsString:@"limit"];
+    if (error) {
+        return error.code == NSURLErrorTimedOut ? [NSString stringWithFormat:@"%@ timed out. Try a longer timeout in Mod Settings > Lyrics.", who]
+                                                : [NSString stringWithFormat:@"%@ could not be reached.", who];
+    }
+    // DeepL's 456: the plan's characters for the period are spent.
+    if (status == 456) return [NSString stringWithFormat:@"%@'s quota for this key is used up for this billing period.", who];
+    // Google answers a spent daily quota with 403, not 429.
+    if (status == 429 || (status == 403 && limit)) {
+        return [NSString stringWithFormat:@"%@'s limit for this key is reached for now. Wait a moment and try again.", who];
+    }
+    if (status == 401 || status == 403 || (status == 400 && [says localizedCaseInsensitiveContainsString:@"API key"])) {
+        // Google's names the cause, such as the Cloud Translation API not being enabled for the key's project.
+        return says.length ? [NSString stringWithFormat:@"%@ turned the key down: %@", who, says]
+                           : [NSString stringWithFormat:@"%@ turned the key down. Check it in Mod Settings > Lyrics.", who];
+    }
+    if (status == 400) {
+        return says.length ? [NSString stringWithFormat:@"%@ did not take the request: %@", who, says]
+                           : [NSString stringWithFormat:@"%@ did not take the request (%ld).", who, (long)status];
+    }
+    if (status >= 500) return [NSString stringWithFormat:@"%@ is busy right now. Try again in a minute.", who];
+    if (status != 200) return [NSString stringWithFormat:@"%@ did not translate the song (%ld).", who, (long)status];
+    return [NSString stringWithFormat:@"%@'s answer could not be read. Try again.", who];
+}
+
+// The texts still to ask, from answers.count on, at most perRequest a request and one request after another.
+// Any request that fails, or answers another number of lines, ends it with the problem.
+static void machineAsk(const SGAIProvider *p, NSString *key, NSArray<NSString *> *asked, NSString *target, qos_class_t qos,
+                       NSMutableArray<NSString *> *answers, void (^finished)(NSString *problem)) {
+    NSUInteger from = answers.count;
+    if (from >= asked.count) {
+        finished(nil);
+        return;
+    }
+    NSArray<NSString *> *chunk = [asked subarrayWithRange:NSMakeRange(from, MIN(p->perRequest, asked.count - from))];
+    NSURLRequest *request = p->machineRequest(chunk, target, key);
+    if (!request.HTTPBody) {
+        finished([NSString stringWithFormat:@"%@ did not translate the song (0).", p->name]);
+        return;
+    }
+    SGLog(@"ai: asking %@ at %@ for %lu lines into %@", p->tag, request.URL.host, (unsigned long)chunk.count, target);
+    sendAt(p, request, nil, 0, qos, ^(NSData *data, NSInteger status, NSError *error) {
+        id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        NSDictionary *reply = [root isKindOfClass:NSDictionary.class] ? root : nil;
+        NSArray *got = status == 200 && !error && reply ? p->translated(reply) : nil;
+        if (!got) {
+            finished(machineProblem(p, reply, status, error));
+            return;
+        }
+        if (got.count != chunk.count) {
+            finished([NSString stringWithFormat:@"%@ answered %lu lines for the song's %lu. Try again.", p->name,
+                      (unsigned long)got.count, (unsigned long)chunk.count]);
+            return;
+        }
+        [answers addObjectsFromArray:got];
+        machineAsk(p, key, asked, target, qos, answers, finished);
+    });
+}
+
+// A language tag's name in English, or the tag when it has none. By the whole tag, so the script stays: zh-Hant
+// is "Chinese, Traditional" where its language alone is "Chinese".
+static NSString *englishName(NSString *tag) {
+    return [[NSLocale localeWithLocaleIdentifier:@"en"] localizedStringForLocaleIdentifier:tag] ?: tag;
+}
+
+// One song's lines by a machine translator: those with words go, the rest come back "", and the answers are put
+// back by index. Whole or not at all, so a song is never kept half translated. done runs on the main queue.
+static void machineSong(const SGAIProvider *p, NSString *key, NSArray<NSString *> *texts, NSString *languageTag, qos_class_t qos,
+                        void (^done)(NSArray<NSString *> *translations, NSString *error)) {
+    NSString *target = machineTarget(p, languageTag);
+    if (!target) {
+        NSString *language = languageTag.length ? englishName(languageTag) : nil;
+        NSString *problem = [NSString stringWithFormat:@"%@ cannot translate into %@.", p->name, language ?: @"this language"];
+        dispatch_async(dispatch_get_main_queue(), ^{ done(nil, problem); });
+        return;
+    }
+    NSMutableArray<NSNumber *> *where = [NSMutableArray array];
+    NSMutableArray<NSString *> *asked = [NSMutableArray array];
+    for (NSUInteger i = 0; i < texts.count; i++) {
+        NSString *text = [texts[i] isKindOfClass:NSString.class] ? texts[i] : @"";
+        NSString *words = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!words.length || [words isEqualToString:@"♪"]) continue;
+        [where addObject:@(i)];
+        [asked addObject:text];
+    }
+    NSMutableArray<NSString *> *answers = [NSMutableArray arrayWithCapacity:asked.count];
+    machineAsk(p, key, asked, target, qos, answers, ^(NSString *problem) {
+        NSMutableArray<NSString *> *translations = nil;
+        // machineAsk ends without a problem only once every text has its answer.
+        if (!problem) {
+            translations = [NSMutableArray arrayWithCapacity:texts.count];
+            for (NSUInteger i = 0; i < texts.count; i++) [translations addObject:@""];
+            for (NSUInteger i = 0; i < where.count; i++) translations[where[i].unsignedIntegerValue] = answers[i];
+        }
+        SGLog(@"ai: %@ %lu lines into %@: %@", p->tag, (unsigned long)texts.count, target, translations ? @"translated" : problem);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(translations, problem); });
+    });
+}
+
+// Songs by a machine translator, one after another from `index`, each handed to onSong as it is done. A song
+// that fails ends the run, with the songs done so far. Main queue.
+static void machineSongs(const SGAIProvider *p, NSString *key, NSArray<NSString *> *order,
+                         NSDictionary<NSString *, NSArray<NSString *> *> *songs, NSUInteger index, NSString *languageTag,
+                         NSMutableDictionary<NSString *, NSArray<NSString *> *> *results,
+                         void (^onSong)(NSString *trackKey, NSArray<NSString *> *lines),
+                         void (^done)(NSDictionary<NSString *, NSArray<NSString *> *> *results, NSString *error)) {
+    if (index >= order.count) {
+        SGLog(@"ai batch: %@ translated %lu songs into %@", p->tag, (unsigned long)results.count, languageTag);
+        done(results, nil);
+        return;
+    }
+    NSString *trackKey = order[index];
+    NSArray<NSString *> *texts = [songs[trackKey] isKindOfClass:NSArray.class] ? songs[trackKey] : @[];
+    machineSong(p, key, texts, languageTag, QOS_CLASS_UTILITY, ^(NSArray<NSString *> *translations, NSString *error) {
+        if (!translations) {
+            SGLog(@"ai batch: %@ stopped after %lu of %lu songs: %@", p->tag, (unsigned long)results.count, (unsigned long)order.count, error);
+            done(results.count ? results : nil, error);
+            return;
+        }
+        results[trackKey] = translations;
+        if (onSong) onSong(trackKey, translations);
+        machineSongs(p, key, order, songs, index + 1, languageTag, results, onSong, done);
+    });
 }
 
 void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines, NSString *languageTag,
                              void (^done)(NSArray<NSString *> *translations, NSString *error)) {
     const SGAIProvider *p = chosen();
     NSString *key = storedSecret(p, kKeyAccount), *modelID = model(p), *template = promptTemplate();
-    if (!key || !modelID) {
-        done(nil, [NSString stringWithFormat:SGT(@"Add a %@ API key%@ in Mod Settings > Lyrics first."), SGT(p->name),
-                   modelID ? @"" : SGT(@" and choose a model")]);
+    if (!key || !hasModel(p, modelID)) {
+        done(nil, [NSString stringWithFormat:@"Add a %@ API key%@ in Mod Settings > Lyrics first.", p->name,
+                   hasModel(p, modelID) ? @"" : @" and choose a model"]);
         return;
     }
-    if (!sg_done) sg_done = [NSMutableDictionary dictionary];
-    NSString *memo = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@|%@", trackID, languageTag, p->tag,
+    if (!sg_done) {
+        sg_done = [[SGLRU alloc] initWithLimit:kKeptTranslations];
+    }
+    NSString *song = [NSString stringWithFormat:@"%@|%@|", trackID, languageTag];
+    if (isMachine(p)) {
+        // A machine translator's answer depends on nothing but the lines and the language.
+        NSString *memo = p->tag;
+        NSArray<NSString *> *known = trackID ? [sg_done objectForKey:song][memo] : nil;
+        if (known && known.count == lines.count) {
+            done(known, nil);
+            return;
+        }
+        NSMutableArray<NSString *> *texts = [NSMutableArray arrayWithCapacity:lines.count];
+        for (SGKaraokeLine *line in lines) [texts addObject:SGKaraokeLineText(line) ?: @""];
+        machineSong(p, key, texts, languageTag, QOS_CLASS_USER_INITIATED, ^(NSArray<NSString *> *translations, NSString *error) {
+            if (translations && trackID) {
+                NSMutableDictionary *kept = [[sg_done objectForKey:song] mutableCopy] ?: [NSMutableDictionary dictionary];
+                kept[memo] = translations;
+                [sg_done setObject:kept forKey:song];
+            }
+            done(translations, error);
+        });
+        return;
+    }
+    NSString *memo = [NSString stringWithFormat:@"%@|%@|%@|%@|%@", p->tag,
                       isOpenAI(p) ? openAIServer() : @"", modelID,
                       [p->tag isEqualToString:@"gemini"] ? geminiThinkingLevel() : @"", template];
-    if (trackID && sg_done[memo].count == lines.count) {
-        done(sg_done[memo], nil);
+    NSArray<NSString *> *known = trackID ? [sg_done objectForKey:song][memo] : nil;
+    if (known && known.count == lines.count) {
+        done(known, nil);
         return;
     }
     NSMutableArray<NSString *> *texts = [NSMutableArray arrayWithCapacity:lines.count];
     for (SGKaraokeLine *line in lines) [texts addObject:SGKaraokeLineText(line) ?: @""];
-    // By the whole tag, so the script stays: zh-Hant is "Chinese, Traditional" where its language alone is "Chinese".
-    NSString *language = [[NSLocale localeWithLocaleIdentifier:@"en"] localizedStringForLocaleIdentifier:languageTag] ?: languageTag;
+    NSString *language = englishName(languageTag);
     NSData *input = [NSJSONSerialization dataWithJSONObject:texts options:0 error:nil];
     // Filled in by replacing, never as a format: the template is the user's own text. The provider's own
     // sentence on the answer's shape follows it, so an edited prompt cannot ask for the wrong one.
@@ -595,18 +947,22 @@ void SGLyricsTranslateWithAI(NSString *trackID, NSArray<SGKaraokeLine *> *lines,
     NSString *prompt = [NSString stringWithFormat:@"%@\n\n%@", instructions, [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding]];
     NSURLRequest *request = p->request(modelID, prompt, key, NO), *plain = p->request(modelID, prompt, key, YES);
     if (!request) {
-        done(nil, SGT(@"The server URL is invalid. Check it in Mod Settings > Lyrics."));
+        done(nil, @"The server URL is invalid. Check it in Mod Settings > Lyrics.");
         return;
     }
     SGLog(@"ai: asking %@ %@ at %@, prompt %@%@", p->tag, modelID, request.URL.host, fingerprint(template),
           storedString(SGKeyAIPrompt) ? @" (edited)" : @"");
-    send(p, request, plain, 0, ^(NSData *data, NSInteger status, NSError *error) {
+    sendAt(p, request, plain, 0, QOS_CLASS_USER_INITIATED, ^(NSData *data, NSInteger status, NSError *error) {
         id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         NSString *problem = nil;
         NSArray *translations = SGAITranslationsIn(p->tag, root, status, error, texts.count, &problem);
         SGLog(@"ai: %@ %@ lines into %@: %@", p->tag, @(texts.count), languageTag, translations ? @"translated" : problem);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (translations && trackID) sg_done[memo] = translations;
+            if (translations && trackID) {
+                NSMutableDictionary *kept = [[sg_done objectForKey:song] mutableCopy] ?: [NSMutableDictionary dictionary];
+                kept[memo] = translations;
+                [sg_done setObject:kept forKey:song];
+            }
             done(translations, problem);
         });
     });
@@ -728,8 +1084,7 @@ static void scanCompletedSongsInStream(NSString *accumulated,
             pos++;
         }
         if (arrayStart == NSNotFound) continue;
-
-        // Scan string-aware brackets to find matching ']'
+        
         NSInteger depth = 0;
         BOOL inString = NO;
         BOOL escaped = NO;
@@ -985,7 +1340,7 @@ void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *
                                   void (^done)(NSDictionary<NSString *, NSArray<NSString *> *> *results, NSString *error)) {
     const SGAIProvider *p = chosen();
     NSString *key = storedSecret(p, kKeyAccount), *modelID = model(p), *template = SGLyricsBatchPromptTemplate();
-    if (!key || !modelID) {
+    if (!key || !hasModel(p, modelID)) {
         done(nil, [NSString stringWithFormat:@"Set up %@ in Mod Settings", p->name]);
         return;
     }
@@ -993,7 +1348,14 @@ void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *
         done(@{}, nil);
         return;
     }
-    NSString *language = [[NSLocale localeWithLocaleIdentifier:@"en"] localizedStringForLocaleIdentifier:languageTag] ?: languageTag;
+    // A machine translator takes no prompt, and a song's lines only: the songs go one after another.
+    if (isMachine(p)) {
+        if (onPhase) onPhase(@"Writing");
+        NSArray<NSString *> *order = [songs.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        machineSongs(p, key, order, songs, 0, languageTag, [NSMutableDictionary dictionary], onSong, done);
+        return;
+    }
+    NSString *language = englishName(languageTag);
     NSData *inputData = [NSJSONSerialization dataWithJSONObject:songs options:NSJSONWritingPrettyPrinted error:nil];
     NSString *inputJSON = inputData ? [[NSString alloc] initWithData:inputData encoding:NSUTF8StringEncoding] : @"{}";
 
@@ -1059,21 +1421,28 @@ void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *
                 songIndex++;
             }
         }
-
-        NSUInteger answered = results.count / 2;
+        
+        NSUInteger answered = 0;
+        for (NSString *trackKey in songs) {
+            NSString *bareID = [trackKey hasPrefix:@"spotify:track:"] ? [trackKey substringFromIndex:@"spotify:track:".length] : trackKey;
+            if (results[trackKey] || results[bareID]) answered++;
+        }
         NSString *problem = nil;
         if (answered >= songs.count) {
-            // All songs in the chunk completed.
         } else if (error) {
             problem = error.code == NSURLErrorTimedOut
-                ? [NSString stringWithFormat:SGT(@"%@ timed out"), SGT(who)]
-                : [NSString stringWithFormat:SGT(@"Could not reach %@"), SGT(who)];
+                ? [NSString stringWithFormat:@"%@ timed out", who]
+                : [NSString stringWithFormat:@"Could not reach %@", who];
         } else if (status == 401 || status == 403) {
-            problem = [NSString stringWithFormat:SGT(@"%@ rejected API key"), SGT(who)];
+            problem = [NSString stringWithFormat:@"%@ rejected API key", who];
+        } else if (status == 404) {
+            problem = [NSString stringWithFormat:@"%@ model not found", who];
         } else if (status == 429) {
-            problem = [NSString stringWithFormat:SGT(@"%@ rate limit reached"), SGT(who)];
+            problem = [NSString stringWithFormat:@"%@ rate limit reached", who];
+        } else if (status == 503) {
+            problem = [NSString stringWithFormat:@"%@ is busy, try again", who];
         } else if (status >= 500) {
-            problem = [NSString stringWithFormat:SGT(@"%@ is busy, try again"), SGT(who)];
+            problem = [NSString stringWithFormat:@"%@ is busy right now", who];
         } else if (status != 200) {
             problem = [NSString stringWithFormat:SGT(@"%@ error (%ld)"), SGT(who), (long)status];
         } else if (stopped) {
@@ -1096,7 +1465,7 @@ void SGLyricsTranslateBatchWithAI(NSDictionary<NSString *, NSArray<NSString *> *
 NSNotificationName const SGLyricsTranslationsDidChangeNotification = @"spotifyglass.lyricsTranslationsDidChange";
 
 SGModRow *SGTranslateEverySongRow(void) {
-    SGModRow *row = SGOptionRow(SGT(@"Translate any song"), @"The lyrics' translate menu for songs that already read as your language",
+    SGModRow *row = SGOptionRow(@"Translate any song", @"The lyrics' translate menu for songs that already read as your language",
                                 SGKeyLyricsTranslateEverySong);
     row.changed = ^(BOOL on) {
         [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
@@ -1110,8 +1479,8 @@ static void translatorChanged(void) {
 }
 
 NSArray<SGModRow *> *SGOnDeviceTranslatorRows(void) {
-    SGModRow *onDevice = SGSwitchRow(SGT(@"Translate on iPhone"), SGT(@"Apple's Translate in the lyrics' translate menu"), SGKeyLyricsTranslateOnDevice);
-    SGModRow *intelligence = SGSwitchRow(SGT(@"Apple Intelligence"), SGT(@"Apple Intelligence in the lyrics' translate menu"), SGKeyLyricsAppleIntelligence);
+    SGModRow *onDevice = SGSwitchRow(@"Translate on iPhone", @"Apple's Translate in the lyrics' translate menu", SGKeyLyricsTranslateOnDevice);
+    SGModRow *intelligence = SGSwitchRow(@"Apple Intelligence", @"Apple Intelligence in the lyrics' translate menu", SGKeyLyricsAppleIntelligence);
     onDevice.changed = intelligence.changed = ^(BOOL on) { translatorChanged(); };
     return @[onDevice, intelligence];
 }
@@ -1122,6 +1491,11 @@ void SGAIForgetKeys(void) {
         SecItemDelete((__bridge CFDictionaryRef)@{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
                                                   (__bridge id)kSecAttrService: kProviders[i].service});
     }
+    os_unfair_lock_lock(&sg_secretLock);
+    [sg_secretCache removeAllObjects];
+    os_unfair_lock_unlock(&sg_secretLock);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.lyrics.gemini.polled_ids"];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.lyrics.gemini.polled_names"];
     translatorChanged();
 }
 
@@ -1135,6 +1509,8 @@ static void configure(UITextField *field, NSString *placeholder) {
 // catches it, and a secure field made iOS offer to save it in Passwords, which syncs it through iCloud. An
 // OpenAI-compatible provider's server is typed above. Says what leaves the phone, not only where the key stays:
 // each song translated goes to the provider whole.
+static void fetchGeminiModels(void);
+
 static void askForKey(void) {
     const SGAIProvider *p = chosen();
     BOOL server = isOpenAI(p), stored = storedSecret(p, kKeyAccount) != nil;
@@ -1165,6 +1541,8 @@ static void askForKey(void) {
         }
         saveServer();
         storeSecret(p, kKeyAccount, key);
+        if ([p->tag isEqualToString:@"gemini"]) fetchGeminiModels();
+        
         // Left on the clipboard, Universal Clipboard would hand the key on to the user's other devices.
         board.items = @[];
         translatorChanged();
@@ -1194,6 +1572,10 @@ static void askForKey(void) {
         [alert addAction:[UIAlertAction actionWithTitle:SGT(@"Remove") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             storeSecret(p, kKeyAccount, nil);
             storeSecret(p, kServerAccount, nil);
+            if ([p->tag isEqualToString:@"gemini"]) {
+                [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.lyrics.gemini.polled_ids"];
+                [NSUserDefaults.standardUserDefaults removeObjectForKey:@"spotifyglass.lyrics.gemini.polled_names"];
+            }
             translatorChanged();
         }]];
     }
@@ -1201,10 +1583,167 @@ static void askForKey(void) {
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
+static NSInteger geminiModelWeightRank(NSString *modelID) {
+    static NSArray<NSString *> *ordered;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Helium first as the newest GA model (not benchmarked on lyrics yet). Then, from live lyric benchmarks:
+        // 4 Hydrogen leads idiom/poetic nuance (30/30 lines, free-tier compatible); 3 Flash Preview closely follows
+        // on idioms; 3.6 Flash is the fastest reliable GA Flash (30/30 in ~2.2s); then 3.5 Flash, Lite, and stalling models.
+        ordered = @[
+            @"gemini-helium",
+            @"gemini-4-hydrogen",
+            @"gemini-3-flash-preview",
+            @"gemini-3.6-flash",
+            @"gemini-3.5-flash",
+            @"gemini-3.5-flash-lite",
+            @"gemini-3.1-flash-lite",
+            @"gemini-3.1-flash-lite-preview",
+            @"gemini-flash-lite-latest",
+            @"gemini-3.7-flash",
+            @"gemini-flash-latest"
+        ];
+    });
+    NSString *lower = modelID.lowercaseString;
+    NSUInteger idx = [ordered indexOfObject:lower];
+    if (idx != NSNotFound) return (NSInteger)idx;
+    BOOL isLite = [lower containsString:@"lite"];
+    BOOL isPreview = [lower containsString:@"preview"];
+    if (!isLite && !isPreview) return 100;
+    if (isLite && !isPreview) return 200;
+    if (!isLite && isPreview) return 300;
+    return 400;
+}
+
+static void processFetchedGeminiModels(NSArray *models, const SGAIProvider *p) {
+    NSMutableArray<NSDictionary *> *pairs = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *m in models) {
+        if (![m isKindOfClass:NSDictionary.class]) continue;
+        NSArray *methods = m[@"supportedGenerationMethods"];
+        if (![methods isKindOfClass:NSArray.class] || ![methods containsObject:@"generateContent"]) continue;
+        NSString *name = m[@"name"];
+        if (![name isKindOfClass:NSString.class]) continue;
+        if ([name hasPrefix:@"models/"]) name = [name substringFromIndex:7];
+        if ([seen containsObject:name]) continue;
+        [seen addObject:name];
+        NSString *lower = name.lowercaseString;
+        if (![lower containsString:@"flash"] && ![lower containsString:@"hydrogen"] && ![lower containsString:@"helium"]) continue;
+        if ([lower containsString:@"tts"] || [lower containsString:@"image"] || [lower containsString:@"banana"] ||
+            [lower containsString:@"audio"] || [lower containsString:@"omni"] || [lower containsString:@"transcribe"] ||
+            [lower containsString:@"realtime"]) continue;
+        // Hide defunct (404) models permanently unavailable to users:
+        if ([lower containsString:@"2.5"]) continue;
+        // model() puts a stored 3.8 Flash back to the default, so a pick of it would not hold: it is not offered.
+        if ([name isEqualToString:@"gemini-3.8-flash"]) continue;
+        id rawDisp = m[@"displayName"];
+        NSString *disp = [rawDisp isKindOfClass:NSString.class] && ((NSString *)rawDisp).length ? rawDisp : name;
+        if ([name isEqualToString:p->models[0]]) {
+            if (![disp containsString:@"Recommended"]) {
+                disp = [disp stringByAppendingString:@" (Recommended)"];
+            }
+        }
+        [pairs addObject:@{@"id": name, @"name": disp}];
+    }
+    [pairs sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger rankA = geminiModelWeightRank(a[@"id"]);
+        NSInteger rankB = geminiModelWeightRank(b[@"id"]);
+        if (rankA != rankB) return rankA < rankB ? NSOrderedAscending : NSOrderedDescending;
+        return [a[@"id"] compare:b[@"id"]];
+    }];
+    NSMutableArray<NSString *> *discoveredIDs = [NSMutableArray arrayWithCapacity:pairs.count];
+    NSMutableArray<NSString *> *discoveredNames = [NSMutableArray arrayWithCapacity:pairs.count];
+    for (NSDictionary *pair in pairs) {
+        [discoveredIDs addObject:pair[@"id"]];
+        [discoveredNames addObject:pair[@"name"]];
+    }
+    if (!discoveredIDs.count) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!storedSecret(p, kKeyAccount).length) return;
+        NSArray *oldIDs = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"spotifyglass.lyrics.gemini.polled_ids"];
+        NSArray *oldNames = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"spotifyglass.lyrics.gemini.polled_names"];
+        if ([discoveredIDs isEqualToArray:oldIDs] && [discoveredNames isEqualToArray:oldNames]) {
+            return;
+        }
+        [NSUserDefaults.standardUserDefaults setObject:discoveredIDs forKey:@"spotifyglass.lyrics.gemini.polled_ids"];
+        [NSUserDefaults.standardUserDefaults setObject:discoveredNames forKey:@"spotifyglass.lyrics.gemini.polled_names"];
+        UIViewController *top = SGTopController();
+        if ([top isKindOfClass:UITableViewController.class]) {
+            [((UITableViewController *)top).tableView reloadData];
+        }
+        translatorChanged();
+    });
+}
+
+static void fetchGeminiModelsPage(NSString *key, NSString *pageToken, NSUInteger page, NSMutableArray *allModels, void (^finish)(BOOL)) {
+    NSURLComponents *components = [NSURLComponents componentsWithString:@"https://generativelanguage.googleapis.com/v1beta/models"];
+    NSMutableArray<NSURLQueryItem *> *items = [NSMutableArray arrayWithObject:[NSURLQueryItem queryItemWithName:@"pageSize" value:@"50"]];
+    if (pageToken.length) {
+        [items addObject:[NSURLQueryItem queryItemWithName:@"pageToken" value:pageToken]];
+    }
+    components.queryItems = items;
+    NSURL *url = components.URL;
+    if (!url) {
+        finish(NO);
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    [req setValue:key forHTTPHeaderField:@"x-goog-api-key"];
+    req.timeoutInterval = 8.0;
+
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (!data || error) {
+            finish(NO);
+            return;
+        }
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        if (status != 200) {
+            finish(NO);
+            return;
+        }
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![json isKindOfClass:NSDictionary.class]) {
+            finish(NO);
+            return;
+        }
+        NSArray *models = json[@"models"];
+        if ([models isKindOfClass:NSArray.class]) {
+            [allModels addObjectsFromArray:models];
+        }
+        NSString *nextToken = json[@"nextPageToken"];
+        if ([nextToken isKindOfClass:NSString.class] && nextToken.length > 0 && page < 10) {
+            fetchGeminiModelsPage(key, nextToken, page + 1, allModels, finish);
+            return;
+        }
+        finish(YES);
+    }] resume];
+}
+
+static void fetchGeminiModels(void) {
+    const SGAIProvider *p = providerFor(@"gemini");
+    if (!p) return;
+    NSString *key = storedSecret(p, kKeyAccount);
+    if (!key.length) return;
+    static NSUInteger fetchGen = 0;
+    NSUInteger gen = ++fetchGen;
+
+    NSMutableArray *allModels = [NSMutableArray array];
+    void (^finish)(BOOL) = ^(BOOL success) {
+        if (!success) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen != fetchGen) return;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                processFetchedGeminiModels(allModels, p);
+            });
+        });
+    };
+    fetchGeminiModelsPage(key, nil, 1, allModels, finish);
+}
+
 static void askForModel(void) {
     const SGAIProvider *p = chosen();
     NSString *example = p->models[1] ?: p->models[0] ?: SGT(@"gpt-6-astra, or a model your server lists");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:SGT(@"%@ model"), p->name]
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:SGT(@"%@ model"), SGT(p->name)]
         message:[NSString stringWithFormat:SGT(@"A model id, such as %@."), example] preferredStyle:UIAlertControllerStyleAlert];
     alert.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     __weak UIAlertController *weakAlert = alert;
@@ -1229,6 +1768,14 @@ static void askForModel(void) {
 
 static NSArray<NSString *> *modelMenu(const SGAIProvider *p) {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if ([p->tag isEqualToString:@"gemini"]) {
+        NSArray *polledNames = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"spotifyglass.lyrics.gemini.polled_names"];
+        if (polledNames.count > 0) {
+            for (NSString *name in polledNames) [names addObject:name];
+            [names addObject:@"Other…"];
+            return names;
+        }
+    }
     for (NSUInteger i = 0; i < 4 && p->modelNames[i]; i++) [names addObject:p->modelNames[i]];
     [names addObject:@"Other…"];
     return names;
@@ -1285,12 +1832,39 @@ static NSArray<NSString *> *modelMenu(const SGAIProvider *p) {
         [_text.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [_text.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
     ]];
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+    UIBarButtonItem *close = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
+    self.navigationItem.leftBarButtonItems = _batch ? @[close] : @[close, [self styleItem]];
     // Plain: Spotify's white tint fills a Done item's glass and hides its glyph.
     UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"checkmark"] style:UIBarButtonItemStylePlain target:self action:@selector(save)];
     done.accessibilityLabel = SGT(@"Save");
     UIBarButtonItem *reset = [[UIBarButtonItem alloc] initWithTitle:SGT(@"Default") style:UIBarButtonItemStylePlain target:self action:@selector(reset)];
     self.navigationItem.rightBarButtonItems = @[done, reset];
+}
+
+// The song prompt's styles, each filling the field with its text for the user to save or edit further. Built
+// as the menu opens, so the style the field reads as now is the one checked.
+- (UIBarButtonItem *)styleItem {
+    __weak SGPromptEditor *weakSelf = self;
+    UIDeferredMenuElement *styles = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        SGPromptEditor *editor = weakSelf;
+        if (!editor) {
+            completion(@[]);
+            return;
+        }
+        NSString *current = [editor->_text.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+        for (NSUInteger i = 0; i < sizeof(kPromptStyles) / sizeof(kPromptStyles[0]); i++) {
+            NSString *text = kPromptStyleTexts[i];
+            UIAction *item = [UIAction actionWithTitle:SGT(kPromptStyles[i]) image:nil identifier:nil handler:^(UIAction *action) {
+                SGPromptEditor *strong = weakSelf;
+                if (strong) strong->_text.text = text;
+            }];
+            item.state = [current isEqualToString:text] ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [items addObject:item];
+        }
+        completion(items);
+    }];
+    return [[UIBarButtonItem alloc] initWithTitle:SGT(@"Style") menu:[UIMenu menuWithChildren:@[styles]]];
 }
 
 - (void)close {
@@ -1319,18 +1893,43 @@ NSArray<SGModRow *> *SGAITranslatorRows(void) {
     SGModRow *models = SGMenuRow(@"Model", modelMenu(chosen()), ^NSString *{
         const SGAIProvider *p = chosen();
         NSString *current = model(p);
+        if ([p->tag isEqualToString:@"gemini"]) {
+            NSArray *polledIDs = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"spotifyglass.lyrics.gemini.polled_ids"];
+            NSArray *polledNames = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"spotifyglass.lyrics.gemini.polled_names"];
+            if (polledIDs.count == polledNames.count) {
+                NSUInteger idx = [polledIDs indexOfObject:current];
+                if (idx != NSNotFound) return polledNames[idx];
+            }
+        }
         for (NSUInteger i = 0; i < 4 && p->models[i]; i++) if ([p->models[i] isEqualToString:current]) return p->modelNames[i];
         return current ?: @"Not set";
     }, nil);
     __weak SGModRow *weakModels = models;
     models.chosen = ^(NSInteger index) {
         const SGAIProvider *p = chosen();
+        if ([p->tag isEqualToString:@"gemini"]) {
+            NSArray *polledIDs = [NSUserDefaults.standardUserDefaults stringArrayForKey:@"spotifyglass.lyrics.gemini.polled_ids"];
+            if (polledIDs.count > 0) {
+                if (index < (NSInteger)polledIDs.count) {
+                    NSString *picked = polledIDs[(NSUInteger)index];
+                    if ([picked isEqualToString:p->models[0]]) [NSUserDefaults.standardUserDefaults removeObjectForKey:modelKey(p)];
+                    else [NSUserDefaults.standardUserDefaults setObject:picked forKey:modelKey(p)];
+                } else {
+                    askForModel();
+                }
+                translatorChanged();
+                return;
+            }
+        }
         if (index == 0 && p->models[0]) [NSUserDefaults.standardUserDefaults removeObjectForKey:modelKey(p)];
         else if (index < 4 && p->models[index]) [NSUserDefaults.standardUserDefaults setObject:p->models[index] forKey:modelKey(p)];
         else askForModel();
         translatorChanged();
     };
-    SGModRow *provider = SGMenuRow(SGT(@"AI translator"), names, ^NSString *{ return chosen()->name; }, ^(NSInteger index) {
+    // A machine translator has no model and no prompt, so their rows go while one is chosen.
+    BOOL (^aiChosen)(void) = ^{ return (BOOL)!isMachine(chosen()); };
+    models.visible = aiChosen;
+    SGModRow *provider = SGMenuRow(@"Translator", names, ^NSString *{ return chosen()->name; }, ^(NSInteger index) {
         if (index == 0) [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyAITranslator];
         else [NSUserDefaults.standardUserDefaults setObject:kProviders[index].tag forKey:SGKeyAITranslator];
         weakModels.menu = modelMenu(chosen());
@@ -1342,13 +1941,14 @@ NSArray<SGModRow *> *SGAITranslatorRows(void) {
         if (!storedSecret(p, kKeyAccount)) return @"Off";
         return isOpenAI(p) ? serverHost() ?: @"Server not usable" : @"Set";
     }, ^{ askForKey(); });
-    SGModRow *prompt = SGStatActionRow(SGT(@"Translation prompt"), SGT(@"What the AI translator is told to do with a song's lines"),
+    SGModRow *prompt = SGStatActionRow(@"Translation prompt", @"What the AI translator is told to do with a song's lines",
                                        ^NSString *{ return storedString(SGKeyAIPrompt) ? @"Edited" : @"Default"; }, ^{
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[SGPromptEditor new]];
         nav.modalPresentationStyle = UIModalPresentationPageSheet;
         SGPresentDark(nav);
         [SGTopController() presentViewController:nav animated:YES completion:nil];
     });
+    prompt.visible = aiChosen;
     // Low first: 3.8 Flash refuses minimal.
     NSArray<NSString *> *thinkingLevels = @[@"Low", @"Medium", @"High"];
     SGModRow *thinking = SGMenuRow(SGT(@"Thinking"), thinkingLevels, ^NSString *{
@@ -1381,13 +1981,16 @@ NSArray<SGModRow *> *SGAITranslatorRows(void) {
         if (size == 20) [NSUserDefaults.standardUserDefaults removeObjectForKey:SGKeyLyricsBatchSize];
         else [NSUserDefaults.standardUserDefaults setInteger:size forKey:SGKeyLyricsBatchSize];
     });
-    SGModRow *batchPromptRow = SGStatActionRow(SGT(@"Batch prompt"), SGT(@"Prompt used when translating multiple songs at once"),
+    // A machine translator takes the songs one at a time, with no prompt.
+    batchSizeRow.visible = aiChosen;
+    SGModRow *batchPromptRow = SGStatActionRow(@"Batch prompt", @"Prompt used when translating multiple songs at once",
                                                ^NSString *{ return storedString(SGKeyLyricsBatchPrompt) ? @"Edited" : @"Default"; }, ^{
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[[SGPromptEditor alloc] initWithBatch:YES]];
         nav.modalPresentationStyle = UIModalPresentationPageSheet;
         SGPresentDark(nav);
         [SGTopController() presentViewController:nav animated:YES completion:nil];
     });
-    SGModRow *skipSavedRow = SGSwitchRow(SGT(@"Skip saved translations"), SGT(@"Skip songs that already have a saved translation"), SGKeyLyricsBatchSkipSaved);
+    batchPromptRow.visible = aiChosen;
+    SGModRow *skipSavedRow = SGSwitchRow(@"Skip saved translations", @"Skip songs that already have a saved translation", SGKeyLyricsBatchSkipSaved);
     return @[provider, key, models, thinking, timeout, prompt, batchSizeRow, batchPromptRow, skipSavedRow];
 }

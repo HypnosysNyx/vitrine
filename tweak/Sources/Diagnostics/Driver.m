@@ -154,6 +154,7 @@ static NSArray *pair(CGPoint p) {
 
 // A finger down at `from`, moved to `to` over `duration` s at 60 Hz, held still `hold` s, lifted at `to`.
 // With no hold the last move is the lift, so a quick one flings.
+static NSTimeInterval sPress;
 static NSDictionary *finger(CGPoint from, CGPoint to, NSTimeInterval duration, NSTimeInterval hold) {
     requireTouches();
     __block UITouch *touch = nil;
@@ -184,6 +185,7 @@ static NSDictionary *finger(CGPoint from, CGPoint to, NSTimeInterval duration, N
         });
     };
     @try {
+        if (sPress > 0) { pause_(sPress); move(from, UITouchPhaseStationary); }
         NSUInteger steps = duration > 0 ? MAX(2, (NSUInteger)(duration * 60)) : 0;
         for (NSUInteger i = 1; i <= steps; i++) {
             pause_(1.0 / 60);
@@ -404,9 +406,8 @@ static UIView *controllerView(NSString *name) {
     Class cls = NSClassFromString(name);
     if (!cls) return nil;
     for (UIWindow *window in windows()) {
-        __block UIView *found = nil;
-        SGForEachView(window, ^(UIView *view) {
-            if (!found && [view.nextResponder isKindOfClass:cls] && isShown(view)) found = view;
+        UIView *found = SGFirstView(window, ^BOOL(UIView *view) {
+            return [view.nextResponder isKindOfClass:cls] && isShown(view);
         });
         if (found) return found;
     }
@@ -425,9 +426,8 @@ static BOOL isMenuPart(UIView *view) {
 
 static UIView *shownMenu(void) {
     for (UIWindow *window in windows()) {
-        __block UIView *found = nil;
-        SGForEachView(window, ^(UIView *view) {
-            if (!found && [NSStringFromClass(view.class) hasPrefix:@"_UIContextMenuView"] && isShown(view)) found = view;
+        UIView *found = SGFirstView(window, ^BOOL(UIView *view) {
+            return [NSStringFromClass(view.class) hasPrefix:@"_UIContextMenuView"] && isShown(view);
         });
         if (found) return found;
     }
@@ -521,9 +521,10 @@ static UIView *firstResponder(void) {
 static NSArray<UIView *> *tabItems(NSMutableArray<NSString *> *titles) {
     for (UIWindow *window in windows()) {
         __block UIView *bar = nil;
-        SGForEachView(window, ^(UIView *view) {
-            if (bar || !isShown(view)) return;
+        SGFirstView(window, ^BOOL(UIView *view) {
+            if (!isShown(view)) return NO;
             if ([view isKindOfClass:UITabBar.class] || [NSStringFromClass(view.class) isEqualToString:@"_TtC23NavigationUI_TabBarImpl10TabBarView"]) bar = view;
+            return bar != nil;
         });
         if (!bar) continue;
         NSMutableArray<UIView *> *items = [NSMutableArray array];
@@ -558,8 +559,9 @@ static NSArray<UIView *> *tabItems(NSMutableArray<NSString *> *titles) {
             for (UIView *item in SGRowIn(bar).arrangedSubviews) {
                 if (!isShown(item)) continue;
                 __block NSString *title = item.accessibilityLabel;
-                SGForEachView(item, ^(UIView *v) {
+                SGFirstView(item, ^BOOL(UIView *v) {
                     if (!title.length && textOf(v).length) title = textOf(v);
+                    return title.length > 0;
                 });
                 [items addObject:item];
                 [titles addObject:title ?: @""];
@@ -760,6 +762,7 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                     fail(@"swipe takes to=x,y or by=dx,dy");
                 }
                 BOOL drag = [p[@"drag"] boolValue];
+                sPress = number(p, @"press", 0);
                 NSMutableDictionary *result = [finger(from, to, number(p, @"duration", drag ? 0.6 : 0.2), number(p, @"hold", drag ? 0.3 : 0)) mutableCopy];
                 result[@"from"] = pair(from);
                 result[@"to"] = pair(to);
@@ -957,6 +960,17 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
                     return @{@"speed" : @(SGPlayerSpeed())};
                 });
             },
+            // The mod's own output gain, 0 to 1, as the sleep timer fades with: gain 0 mutes a test run on the simulator,
+            // which has no volume control.
+            @"gain" : ^NSDictionary *(NSDictionary *p) {
+                id value = p[@"value"] ?: p[@"arg"];
+                if (!value) fail(@"gain takes 0 to 1");
+                float gain = [value floatValue];
+                return onMain(^id {
+                    SGPlayerSetGain(gain);
+                    return @{@"gain" : @(gain)};
+                });
+            },
             // A local lossless file in place of Spotify's sound for the same recording: lossless anchor --path P,
             // lossless check, lossless stop. Runs off main: matching takes a few seconds.
             @"lossless" : ^NSDictionary *(NSDictionary *p) {
@@ -996,6 +1010,12 @@ static NSDictionary<NSString *, SGCommand> *commands(void) {
             @"pause" : ^NSDictionary *(NSDictionary *p) {
                 return onMain(^id {
                     [requirePlayer() pause:nil];
+                    return @{};
+                });
+            },
+            @"previous" : ^NSDictionary *(NSDictionary *p) {
+                return onMain(^id {
+                    [requirePlayer() skipToPreviousTrackWithOptions:nil];
                     return @{};
                 });
             },

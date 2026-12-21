@@ -1,7 +1,9 @@
 #import <CoreImage/CoreImage.h>
+#import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "SGRPalette.h"
 #import "SGRTokens.h"
+#import "SGRAccent.h"
 
 static const size_t kSample = 64;      // the artwork shrunk to this square before its colors are read
 static const size_t kEdgeRows = 10;    // the bottom rows of it averaged into the edge color
@@ -75,6 +77,15 @@ static CGFloat toLinear(CGFloat c) {
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
 
+static const double *srgbToLinearTable(void) {
+    static double table[256];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (int i = 0; i < 256; i++) table[i] = toLinear(i / 255.0);
+    });
+    return table;
+}
+
 static CGFloat toEncoded(CGFloat c) {
     return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055;
 }
@@ -102,14 +113,23 @@ UIColor *SGRFieldColorFor(UIColor *color) {
     return color ? fieldColorFor(color, SGRIncreaseContrast() ? kMaxLuminanceContrast : kMaxLuminance) : SGRNeutralField();
 }
 
+UIColor *SGRBrightTint(UIColor *color) {
+    CGFloat h, s, v, a;
+    if (![color getHue:&h saturation:&s brightness:&v alpha:&a] || s < 0.15) return nil;
+    return [UIColor colorWithHue:h saturation:MIN(0.85, MAX(0.45, s)) brightness:MAX(0.9, v) alpha:1];
+}
+
 // The artwork squeezed into a small square, whatever its aspect, and the bottom rows of that averaged
 // by coverage. A bitmap context keeps its rows top to bottom, so the last rows are the bottom edge.
-static UIColor *edgeColorOf(CGImageRef image) {
+static CGContextRef sampleBitmap(CGImageRef image) {
     CGContextRef context = newBitmap(kSample, kSample);
-    if (!context) return nil;
+    if (!context) return NULL;
     CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
     CGContextDrawImage(context, CGRectMake(0, 0, kSample, kSample), image);
-    const uint8_t *px = CGBitmapContextGetData(context);
+    return context;
+}
+
+static UIColor *edgeColorFromPixels(const uint8_t *px) {
     double r = 0, g = 0, b = 0, coverage = 0;
     for (size_t y = kSample - kEdgeRows; px && y < kSample; y++) {
         for (size_t x = 0; x < kSample; x++) {
@@ -117,7 +137,6 @@ static UIColor *edgeColorOf(CGImageRef image) {
             r += p[0], g += p[1], b += p[2], coverage += p[3];
         }
     }
-    CGContextRelease(context);
     // Premultiplied, so the sums over the summed alpha are the average of what is actually there.
     if (coverage < 1) return nil;
     return [UIColor colorWithRed:r / coverage green:g / coverage blue:b / coverage alpha:1];
@@ -176,20 +195,23 @@ static UIImage *finished(CGImageRef blurred, BOOL dim, CGFloat dimBottom, CGFloa
 // average makes. Near-black and near-white count for little unless they are nearly all there is.
 // The same over the rows y0..y1 and columns x0..x1 of a kSample square bitmap (rows top down).
 static BOOL dominantIn(const uint8_t *px, size_t x0, size_t y0, size_t x1, size_t y1, CGFloat out[3]) {
+    if (!px) return NO;
     enum { kBins = 512 };
     double sums[kBins][3] = {{0}}, scores[kBins] = {0};
     size_t counts[kBins] = {0};
-    for (size_t i = 0; px && i < kSample * kSample; i++) {
-        size_t x = i % kSample, y = i / kSample;
-        if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
-        const uint8_t *p = px + i * 4;
-        if (p[3] < 128) continue;
-        int bin = (p[0] >> 5) << 6 | (p[1] >> 5) << 3 | (p[2] >> 5);
-        CGFloat high = MAX(p[0], MAX(p[1], p[2])) / 255.0, low = MIN(p[0], MIN(p[1], p[2])) / 255.0;
-        CGFloat saturation = high > 0 ? (high - low) / high : 0;
-        scores[bin] += (0.25 + saturation) * (high < 0.12 ? 0.3 : 1) * (low > 0.88 ? 0.3 : 1);
-        counts[bin]++;
-        sums[bin][0] += toLinear(p[0] / 255.0), sums[bin][1] += toLinear(p[1] / 255.0), sums[bin][2] += toLinear(p[2] / 255.0);
+    const double *linear = srgbToLinearTable();
+    for (size_t y = y0; y < y1; y++) {
+        const uint8_t *row = px + y * kSample * 4;
+        for (size_t x = x0; x < x1; x++) {
+            const uint8_t *p = row + x * 4;
+            if (p[3] < 128) continue;
+            int bin = (p[0] >> 5) << 6 | (p[1] >> 5) << 3 | (p[2] >> 5);
+            CGFloat high = MAX(p[0], MAX(p[1], p[2])) / 255.0, low = MIN(p[0], MIN(p[1], p[2])) / 255.0;
+            CGFloat saturation = high > 0 ? (high - low) / high : 0;
+            scores[bin] += (0.25 + saturation) * (high < 0.12 ? 0.3 : 1) * (low > 0.88 ? 0.3 : 1);
+            counts[bin]++;
+            sums[bin][0] += linear[p[0]], sums[bin][1] += linear[p[1]], sums[bin][2] += linear[p[2]];
+        }
     }
     int best = 0;
     for (int i = 1; i < kBins; i++) {
@@ -201,10 +223,8 @@ static BOOL dominantIn(const uint8_t *px, size_t x0, size_t y0, size_t x1, size_
 }
 
 static BOOL dominantColorOf(CGImageRef image, CGFloat out[3]) {
-    CGContextRef context = newBitmap(kSample, kSample);
+    CGContextRef context = sampleBitmap(image);
     if (!context) return NO;
-    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
-    CGContextDrawImage(context, CGRectMake(0, 0, kSample, kSample), image);
     BOOL found = dominantIn(CGBitmapContextGetData(context), 0, 0, kSample, kSample, out);
     CGContextRelease(context);
     return found;
@@ -235,12 +255,8 @@ static UIColor *flowColorFor(const CGFloat linear[3], CGFloat ceiling) {
 
 // The artwork's main color in each quarter, then over the whole of it: the field keeps the artwork's
 // colors roughly where the artwork has them.
-static NSArray<UIColor *> *flowColorsOf(CGImageRef image, CGFloat ceiling) {
-    CGContextRef context = newBitmap(kSample, kSample);
-    if (!context) return nil;
-    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
-    CGContextDrawImage(context, CGRectMake(0, 0, kSample, kSample), image);
-    const uint8_t *px = CGBitmapContextGetData(context);
+static NSArray<UIColor *> *flowColorsFromPixels(const uint8_t *px, CGFloat ceiling) {
+    if (!px) return nil;
     size_t half = kSample / 2;
     size_t regions[5][4] = {{0, 0, half, half}, {half, 0, kSample, half}, {0, half, half, kSample}, {half, half, kSample, kSample}, {0, 0, kSample, kSample}};
     NSMutableArray<UIColor *> *colors = [NSMutableArray arrayWithCapacity:5];
@@ -249,7 +265,6 @@ static NSArray<UIColor *> *flowColorsOf(CGImageRef image, CGFloat ceiling) {
         if (!dominantIn(px, regions[i][0], regions[i][1], regions[i][2], regions[i][3], linear)) break;
         [colors addObject:flowColorFor(linear, ceiling)];
     }
-    CGContextRelease(context);
     return colors.count == 5 ? colors : nil;
 }
 
@@ -295,13 +310,15 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface, BOOL strong) {
     dispatch_async(paletteQueue(), ^{
         SGRPalette *palette = nil;
         CGImageRef cg = image.CGImage;
-        UIColor *edge = cg && CGImageGetWidth(cg) && CGImageGetHeight(cg) ? edgeColorOf(cg) : nil;
+        CGContextRef sample = cg && CGImageGetWidth(cg) && CGImageGetHeight(cg) ? sampleBitmap(cg) : NULL;
+        const uint8_t *px = sample ? CGBitmapContextGetData(sample) : NULL;
+        UIColor *edge = px ? edgeColorFromPixels(px) : nil;
         if (edge) {
             CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
             palette = [SGRPalette new];
             palette.edgeColor = edge;
             CGFloat main[3];
-            UIColor *base = request.mainColor && dominantColorOf(cg, main)
+            UIColor *base = request.mainColor && dominantIn(px, 0, 0, kSample, kSample, main)
                 ? [UIColor colorWithRed:toEncoded(main[0]) green:toEncoded(main[1]) blue:toEncoded(main[2]) alpha:1] : edge;
             palette.fieldColor = fieldColorFor(base, ceiling);
             CGSize area = request.backdropSize;
@@ -311,7 +328,7 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface, BOOL strong) {
                 if (blurred) palette.backdrop = finished(blurred, YES, request.amoled ? 0.55 : 0.45, kFadeFrom, 1, 1, 0);
                 CGImageRelease(blurred);
             }
-            if (request.flow) palette.flowColors = flowColorsOf(cg, flowCeiling);
+            if (request.flow) palette.flowColors = flowColorsFromPixels(px, flowCeiling);
             if (request.dissolve) {
                 CGFloat aspect = (CGFloat)CGImageGetHeight(cg) / CGImageGetWidth(cg);
                 size_t height = (size_t)MIN(kDissolveWidth * 2, MAX(kDissolveWidth / 2, round(kDissolveWidth * aspect)));
@@ -323,6 +340,7 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface, BOOL strong) {
             double ms = (CFAbsoluteTimeGetCurrent() - start) * 1000;
             dispatch_once(&once, ^{ SGLog(@"redesign kit: first palette %@ from %zux%zu in %.1f ms", palette.fieldColor, CGImageGetWidth(cg), CGImageGetHeight(cg), ms); });
         }
+        if (sample) CGContextRelease(sample);
         dispatch_async(dispatch_get_main_queue(), ^{ completion(palette); });
     });
 }
@@ -339,3 +357,54 @@ static UIColor *tintOf(CGImageRef image, UIColor *surface, BOOL strong) {
 }
 
 @end
+
+static BOOL nearRGB(const CGFloat *c, CGFloat r, CGFloat g, CGFloat b) {
+    return fabs(c[0] - r) <= 0.02 && fabs(c[1] - g) <= 0.02 && fabs(c[2] - b) <= 0.02;
+}
+
+// The play indicator is a Lottie animation, which draws its own colors and animates them: no layer's color reaches
+// it. A color matrix on its layer draws whatever it draws in `tint` (the alpha kept), nil taking the matrix off.
+static void tintIndicator(UIView *indicator, UIColor *tint) {
+    static char kTintKey;
+    UIColor *shown = objc_getAssociatedObject(indicator, &kTintKey);
+    if (shown == tint || [shown isEqual:tint]) return;
+    objc_setAssociatedObject(indicator, &kTintKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!tint) {
+        indicator.layer.filters = nil;
+        return;
+    }
+    CGFloat r, g, b, a;
+    [tint getRed:&r green:&g blue:&b alpha:&a];
+    const float matrix[20] = {
+        0, 0, 0, (float)r, 0,
+        0, 0, 0, (float)g, 0,
+        0, 0, 0, (float)b, 0,
+        0, 0, 0, 1, 0,
+    };
+    id filter = SGFilterOfType(@"colorMatrix");
+    [filter setValue:[NSValue valueWithBytes:matrix objCType:"{CAColorMatrix=ffffffffffffffffffff}"] forKey:@"inputColorMatrix"];
+    indicator.layer.filters = filter ? @[filter] : nil;
+}
+
+void SGRTintPlayingRow(UIView *row, UIColor *field) {
+    UIColor *tint = SGRBrightTint(field), *accent = SGRAccent(), *next = tint ?: accent;
+    CGFloat ar, ag, ab, a;
+    [accent getRed:&ar green:&ag blue:&ab alpha:&a];
+    SGForEachView(row, ^(UIView *v) {
+        if ([v.accessibilityIdentifier isEqualToString:@"Components.UI.PlayIndicator"]) {
+            tintIndicator(v, tint);
+            return;
+        }
+        if (![v isKindOfClass:UILabel.class]) return;
+        UILabel *label = (UILabel *)v;
+        // A label still in the tint this gave it is this function's too: the field goes from Spotify's color to the
+        // cover's while the row plays, and the title would keep the first.
+        static char kGivenKey;
+        UIColor *given = objc_getAssociatedObject(label, &kGivenKey);
+        CGFloat c[4];
+        BOOL own = given && [label.textColor isEqual:given];
+        if (!own && !(tint && [label.textColor getRed:&c[0] green:&c[1] blue:&c[2] alpha:&c[3]] && nearRGB(c, ar, ag, ab))) return;
+        if (![label.textColor isEqual:next]) label.textColor = next;
+        objc_setAssociatedObject(label, &kGivenKey, tint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    });
+}

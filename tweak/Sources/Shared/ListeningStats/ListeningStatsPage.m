@@ -1,7 +1,6 @@
-#import "Core/SGL10n.h"
 // ListeningStats.h says what Listening stats is. This is its page: the switch, a row per period opening
-// its tops, the export picked and merged in, and the log erased. Built from SGModPage's rows, so it looks
-// the same under either look.
+// its tops, the export picked and merged in, the log shared as an export of its own, and the log erased.
+// Built from SGModPage's rows, so it looks the same under either look.
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
@@ -18,13 +17,7 @@ static NSString *duration(int64_t ms) {
 }
 
 static NSString *playsText(NSUInteger plays) {
-    return [NSString stringWithFormat:plays == 1 ? @"%lu play" : @"%lu plays", (unsigned long)plays];
-}
-
-static void showAlert(NSString *title, NSString *message) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:SGT(@"OK") style:UIAlertActionStyleCancel handler:nil]];
-    [SGTopController() presentViewController:alert animated:YES completion:nil];
+    return [NSString stringWithFormat:SGL(plays == 1 ? @"%lu play" : @"%lu plays"), (unsigned long)plays];
 }
 
 static SGModSection *topSection(NSString *title, NSArray<SGStatEntry *> *entries) {
@@ -35,7 +28,7 @@ static SGModSection *topSection(NSString *title, NSArray<SGStatEntry *> *entries
         row.subtitle = entry.detail;
         [rows addObject:row];
     }];
-    if (!rows.count) [rows addObject:SGStatRow(SGT(@"Nothing yet"), nil)];
+    if (!rows.count) [rows addObject:SGStatRow(@"Nothing yet", nil)];
     return SGSection(title, rows);
 }
 
@@ -45,8 +38,8 @@ static UIViewController *periodPage(NSString *title, int64_t since) {
     NSString *time = duration(stats.ms), *plays = playsText(stats.plays);
     return [[SGModPage alloc] initWithTitle:title intro:nil sections:@[
         SGSection(nil, @[
-            SGStatRow(SGT(@"Listening time"), ^NSString *{ return time; }),
-            SGStatRow(SGT(@"Plays"), ^NSString *{ return plays; }),
+            SGStatRow(@"Listening time", ^NSString *{ return time; }),
+            SGStatRow(@"Plays", ^NSString *{ return plays; }),
         ]),
         topSection(@"Top tracks", stats.tracks),
         topSection(@"Top artists", stats.artists),
@@ -55,9 +48,27 @@ static UIViewController *periodPage(NSString *title, int64_t since) {
 }
 
 // The period rows' values are asked each time the page appears, so they sum without the tops.
-static int64_t msSince(int64_t since) {
+// Cached per (days, count, day-minute bucket) so the 1 s timer does not rescan 100k+ plays 4x/sec.
+static int64_t cachedMsForDays(NSInteger daysCount) {
+    static NSUInteger cachedCount = NSUIntegerMax;
+    static int64_t cachedBucket = -1;
+    static NSMutableDictionary<NSNumber *, NSNumber *> *cachedValues;
+    NSArray<SGPlay *> *plays = SGListeningLog().plays;
+    NSUInteger count = plays.count;
+    int64_t now = (int64_t)time(NULL);
+    int64_t bucket = now / 60;
+    if (count != cachedCount || bucket != cachedBucket) {
+        cachedCount = count;
+        cachedBucket = bucket;
+        cachedValues = [NSMutableDictionary dictionaryWithCapacity:4];
+    }
+    NSNumber *key = @(daysCount);
+    NSNumber *hit = cachedValues[key];
+    if (hit) return hit.longLongValue;
+    int64_t since = daysCount ? now - daysCount * kDay : 0;
     int64_t ms = 0;
-    for (SGPlay *play in SGListeningLog().plays) if (play.end >= since) ms += play.ms;
+    for (SGPlay *play in plays) if (play.end >= since) ms += play.ms;
+    cachedValues[key] = @(ms);
     return ms;
 }
 
@@ -78,7 +89,7 @@ static BOOL sg_importing;
     UITableViewController *page = self.page;
     sg_importing = YES;
     [page.tableView reloadData];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Importing");
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, SGL(@"Importing"));
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSMutableArray<SGPlay *> *plays = [NSMutableArray array];
         NSUInteger files = 0;
@@ -96,14 +107,15 @@ static BOOL sg_importing;
             sg_importing = NO;
             [page.tableView reloadData];
             if (!files) {
-                showAlert(@"No listening history found", @"Pick the StreamingHistory_music or Streaming_History_Audio files of Spotify's data export, or the zip they came in.");
+                SGShowNotice(nil, SGL(@"No listening history found"), SGL(@"Pick the StreamingHistory_music or Streaming_History_Audio files of Spotify's data export, or the zip they came in."));
                 return;
             }
             NSUInteger added = [SGListeningLog() merge:plays];
             SGLog(@"stats: %lu plays in %lu files, %lu new", (unsigned long)plays.count, (unsigned long)files, (unsigned long)added);
             [page.tableView reloadData];
-            showAlert(@"Imported", [NSString stringWithFormat:@"%@ added from %lu %@, %lu skipped as already here.", playsText(added),
-                                   (unsigned long)files, files == 1 ? @"file" : @"files", (unsigned long)(plays.count - added)]);
+            SGShowNotice(nil, SGL(@"Imported"), files == 1
+                           ? [NSString stringWithFormat:SGL(@"%@ added from 1 file, %lu skipped as already here."), playsText(added), (unsigned long)(plays.count - added)]
+                           : [NSString stringWithFormat:SGL(@"%@ added from %lu files, %lu skipped as already here."), playsText(added), (unsigned long)files, (unsigned long)(plays.count - added)]);
         });
     });
 }
@@ -121,15 +133,53 @@ static void pickExport(UITableViewController *page) {
     [SGTopController() presentViewController:picker animated:YES completion:nil];
 }
 
+#pragma mark - export
+
+// From the tap until the share sheet: the export row reads Exporting… and takes no second tap.
+static BOOL sg_exporting;
+
+// The plays are not in the settings backup, so they leave as a file of Spotify's extended streaming history,
+// which the import above reads back. The file is built off the main thread, as the log can hold 100k plays;
+// the share sheet waits on it, so at the import's QoS.
+static void exportHistory(UITableViewController *page) {
+    if (sg_exporting) return;
+    NSArray<SGPlay *> *plays = [SGListeningLog().plays copy];
+    if (!plays.count) {
+        SGShowNotice(nil, SGL(@"Nothing to export"), SGL(@"No plays are recorded or imported yet."));
+        return;
+    }
+    sg_exporting = YES;
+    [page.tableView reloadData];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSData *data = SGExtendedHistoryJSON(plays);
+        NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:@"Streaming_History_Audio_Vitrine.json"]];
+        BOOL written = data && [data writeToURL:url atomically:YES];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            sg_exporting = NO;
+            [page.tableView reloadData];
+            SGLog(@"stats: %lu plays %@", (unsigned long)plays.count, written ? @"exported" : @"not exported, the file was not written");
+            if (!written) {
+                SGShowNotice(nil, SGL(@"Not exported"), SGL(@"The file could not be written."));
+                return;
+            }
+            // The file can run to tens of MB, so it goes once the sheet is done with it: when an activity completed,
+            // or the sheet was closed without one. An activity cancelled with no completion leaves the sheet up.
+            SGShareFile(url, ^(UIActivityType activity, BOOL completed, NSArray *items, NSError *error) {
+                if (completed || !activity) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+            });
+        });
+    });
+}
+
 static void confirmErase(UITableViewController *page) {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGT(@"Erase listening history?")
-                                                                  message:SGT(@"Every play recorded on this phone and every one imported is deleted. Spotify's own history is untouched.")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Erase listening history?")
+                                                                  message:SGL(@"Every play recorded on this phone and every one imported is deleted. Spotify's own history is untouched.")
                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:SGT(@"Erase") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Erase") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
         [SGListeningLog() erase];
         [page.tableView reloadData];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:SGT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
@@ -141,29 +191,35 @@ UIViewController *SGListeningStatsPage(void) {
     NSArray *days = @[@7, @30, @365, @0];
     for (NSUInteger i = 0; i < names.count; i++) {
         NSString *name = names[i];
-        int64_t back = [days[i] longLongValue] * kDay;
+        NSInteger daysCount = [days[i] integerValue];
+        int64_t back = (int64_t)daysCount * kDay;
         int64_t (^since)(void) = ^int64_t { return back ? (int64_t)time(NULL) - back : 0; };
         SGModRow *row = SGPageRow(name, ^UIViewController *{ return periodPage(name, since()); });
-        row.value = ^NSString *{ return duration(msSince(since())); };
+        row.value = ^NSString *{ return duration(cachedMsForDays(daysCount)); };
         [periods addObject:row];
     }
 
-    SGModRow *import = SGWithSymbol(SGStatActionRow(SGT(@"Import Spotify's data export"), nil,
+    SGModRow *import = SGWithSymbol(SGStatActionRow(@"Import Spotify's data export", nil,
                                                     ^NSString *{ return sg_importing ? @"Importing…" : nil; }, nil), @"square.and.arrow.down");
-    SGModRow *erase = SGWithSymbol(SGActionRow(SGT(@"Erase listening history"), nil, nil), @"trash");
+    SGModRow *exportRow = SGWithSymbol(SGStatActionRow(@"Export listening history",
+                                                       @"Every play here, as a Streaming_History_Audio file that this page imports again",
+                                                       ^NSString *{ return sg_exporting ? @"Exporting…" : nil; }, nil), @"square.and.arrow.up");
+    SGModRow *erase = SGWithSymbol(SGActionRow(@"Erase listening history", nil, nil), @"trash");
     erase.color = SGRed();
-    SGModPage *page = [[SGModPage alloc] initWithTitle:SGT(@"Listening stats") intro:nil sections:@[
-        SGNotedSection(nil, @[SGSwitchRow(SGT(@"Record plays"), nil, SGKeyListeningStats)],
+    SGModPage *page = [[SGModPage alloc] initWithTitle:@"Listening stats" intro:nil sections:@[
+        SGNotedSection(nil, @[SGSwitchRow(@"Record plays", nil, SGKeyListeningStats)],
                        @"A play counts once it has run 30 seconds, or half of a shorter track. Everything stays on this phone."),
         SGSection(nil, periods),
         SGNotedSection(nil, @[
-            SGStatRow(SGT(@"Plays"), ^NSString *{ return [NSString stringWithFormat:@"%lu", (unsigned long)SGListeningLog().plays.count]; }),
+            SGStatRow(@"Plays", ^NSString *{ return [NSString stringWithFormat:@"%lu", (unsigned long)SGListeningLog().plays.count]; }),
             import,
+            exportRow,
         ], @"In Spotify's account privacy settings, ask for your data: the account data's StreamingHistory_music files, or the extended streaming history's Streaming_History_Audio files. Pick the JSON files or the zip they came in. Plays already here are skipped."),
         SGSection(nil, @[erase]),
     ] footer:nil];
     __weak SGModPage *weakPage = page;
     import.action = ^{ pickExport(weakPage); };
+    exportRow.action = ^{ exportHistory(weakPage); };
     erase.action = ^{ confirmErase(weakPage); };
     return page;
 }

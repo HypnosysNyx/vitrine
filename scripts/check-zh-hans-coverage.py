@@ -25,7 +25,7 @@ CASES = {
         "After %.0f s",
         "How far ahead the voice sings, and how much of the room you hear",
         "The singer's voice keeps its place",
-        "%@ · %@ of %@",
+        "Update paused · %@ of %@", "Paused · %@ of %@",
         "%@%@%@ from Hugging Face.",
         "The last try failed: %@\n\n",
         "The new voice model runs on the Neural Engine",
@@ -54,7 +54,7 @@ CASES = {
     "Redesigned/NowPlayingBar/NowPlayingBarSettings.m": [
         "Kept on the bar between the tabs", "On the full now playing bar",
     ],
-    "Redesigned/Navbar/NavbarSettings.m": ["Drag a tab to move it", "Off, the bar shows"],
+    "Redesigned/Navbar/NavbarSettings.m": ["Drag a tab to move it. Tap one", "Drag a tab to move it. Tap a tab", "With Custom tab bar off, the bar shows"],
     "Redesigned/Album/AlbumSettings.m": [
         "At the top of an album", "The artist under a track",
         "Any other section Spotify sends", "Sections are told apart",
@@ -73,7 +73,7 @@ CASES = {
     ],
     "Shared/Flags/FlagPages.m": ["One minute option", "Options sheet is always on"],
     "Shared/AudioEffects/AudioEffectsPage.m": [
-        "Crossfeed is ", " by Boris Mikhaylov. Liveprog", ", from Cockos' WDL.",
+        "Crossfeed is %@ by Boris Mikhaylov. Liveprog runs on %@, from Cockos' WDL.",
     ],
     "Shared/AudioEffects/AudioEffectsPresetsPage.m": [
         "Corrections that make your headphones", "With this on, the correction",
@@ -127,12 +127,12 @@ def contains(path: str, needle: str) -> bool:
     return needle in (SRC / path).read_text(encoding="utf-8")
 
 # Exact matching is necessary, but insufficient: verify the custom renderers translate.
-assert contains("Settings/SGModPage.m", "row.subtitle = SGT(subtitle);")
-assert contains("Settings/SGPageStyle.m", "label.text = SGT(text);")
+assert contains("Settings/SGModPage.m", "row.subtitleTranslated ? row.subtitle : SGL(row.subtitle)")
+assert contains("Settings/SGPageStyle.m", "label.text = SGL(text);")
 assert contains("Shared/Sing/SGSpatialPreview.m", "text = SGT(text);")
-assert contains("Shared/Haptics/SGVibrationsPreview.m", "SGT(captionFor(_feature))")
-assert contains("Shared/AudioEffects/AudioEffectsPage.m", "initWithString:SGT(@\"Crossfeed is \")")
-assert contains("Shared/AudioEffects/AudioEffectsPage.m", "initWithString:SGT(part[0])")
+assert contains('Shared/Haptics/SGVibrationsPreview.m', '_caption.text = captionFor(_feature)') and contains('Shared/Haptics/SGVibrationsPreview.m', 'return SGL(@"Tap to feel Controls")')
+assert contains('Shared/AudioEffects/AudioEffectsPage.m', 'stringWithFormat:SGL(@"Crossfeed is %@ by Boris Mikhaylov.')
+assert contains('Shared/AudioEffects/AudioEffectsPage.m', 'initWithString:line attributes:grey')
 assert contains("Redesigned/Lyrics/SGRKaraokeView.m", "shownError = [NSString stringWithFormat:SGT(@\"Apple Intelligence left ")
 # Mod-owned picker display; raw system font names/Spotify Encore selectors remain unchanged.
 assert contains("Shared/Fonts/FontImport.m", "SGZHFontDisplayName(title)")
@@ -143,15 +143,15 @@ assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGZHAutoEqCata
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGFillCell(cell, output[@\"name\"]")
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGAutoEqOutputName()")
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "_applying = headphone.path")
-assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "NSString *original = _builtIn[(NSUInteger)path.row]")
+assert contains('Shared/AudioEffects/AudioEffectsPresetsPage.m', 'builtIn ? SGT(name) : name')
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGDSPLoadBuiltInPreset(path.row)")
 
 # Follow-up 4: test real render entrypoints, not just dictionary presence.
 assert contains("Shared/Sing/Sing.x", 'stringWithFormat:SGT(@"Karaoke needs its voice model')
 assert contains("Shared/Sing/SGSingCard.m", "NSString *words = SGT(SGSingStatusText());")
-assert contains("Shared/Sing/SGSingCard.m", 'alertControllerWithTitle:SGT(@"Karaoke") message:SGT(detail)')
-assert contains("Shared/Sing/SGSingCard.m", 'actionWithTitle:SGT(SGSingCurrentState()')
-assert contains("Shared/Sing/SingSettings.m", 'stringWithFormat:SGT(@"After %.0f s")')
+assert contains("Shared/Sing/SGSingCard.m", 'alertControllerWithTitle:SGL(@"Karaoke") message:SGT(detail)')
+assert contains("Shared/Sing/SGSingCard.m", 'actionWithTitle:SGL(SGSingCurrentState()')
+assert contains("Shared/Sing/SingSettings.m", 'stringWithFormat:SGL(@"After %.0f s")')
 assert contains("Redesigned/Lyrics/SGRSingButton.m", 'message:SGT(message)')
 assert contains("Redesigned/Lyrics/SGRKaraokeView.m", "message:alertMessage")
 assert contains("Redesigned/Lyrics/SGRKaraokeView.m", "[NSString stringWithFormat:SGT(format), translated]")
@@ -166,13 +166,13 @@ assert "恢复正前方" in TRANSLATIONS[next(k for k in TRANSLATIONS if k.start
 # Latest Karaoke model-download screenshot: each dynamic template must be localized
 # BEFORE NSString's format inserts the varying model size or error explanation.
 sing_settings = (SRC / "Shared/Sing/SingSettings.m").read_text(encoding="utf-8")
-assert 'stringWithFormat:SGT(@"%@%@%@ from Hugging Face.' in sing_settings
-assert 'stringWithFormat:SGT(@"The last try failed: %@\\n\\n")' in sing_settings
-assert 'update ? SGT(@"The new voice model runs on the Neural Engine' in sing_settings
-assert '? SGT(@"\\n\\nKaraoke is tested on the iPhone 15 Pro.' in sing_settings
-assert 'stringWithFormat:SGT(@"The download waits for Wi-Fi.' in sing_settings
-assert 'stringWithFormat:SGT(@"%@ is not in use. Removing it frees %@' in sing_settings
-assert 'stringWithFormat:SGT(@"%@ · %@ of %@")' in sing_settings
+assert 'stringWithFormat:SGL(@"%@%@%@ from Hugging Face.' in sing_settings
+assert 'stringWithFormat:SGL(@"The last try failed: %@\\n\\n")' in sing_settings
+assert 'update ? SGL(@"The new voice model runs on the Neural Engine' in sing_settings
+assert 'stringByAppendingString:SGL(SGSingChosenModel() == SGSingModelLight' in sing_settings
+assert 'stringWithFormat:SGL(@"The download waits for Wi-Fi.' in sing_settings
+assert 'stringWithFormat:SGL(@"%@ is not in use. Removing it frees %@' in sing_settings
+assert 'stringWithFormat:SGL(update ? @"Update paused · %@ of %@" : @"Paused · %@ of %@")' in sing_settings
 assert 'SGSingDownloadModel()' in sing_settings and 'SGSingDeleteOtherModel()' in sing_settings
 # Every substantial English source string in this Mod page must have a catalog
 # entry, regardless of whether it is currently visible in a particular screenshot.
@@ -201,7 +201,7 @@ assert '[display localizedStringForLocaleIdentifier:tag]' in lang_src
 assert '[tag isEqualToString:@"zh-Hans"]' in lang_src and '[names addObject:@"简体中文"]' in lang_src
 assert '[tag isEqualToString:@"zh-Hant"]' in lang_src and '[names addObject:@"繁体中文"]' in lang_src
 assert contains("Core/SGL10n.h", "FOUNDATION_EXPORT BOOL SGUseSimplifiedChinese(void);")
-assert contains("Settings/SGModPage.m", "SGFillCell(cell, SGT(_choices[index])")
+assert contains("Settings/SGModPage.m", "SGFillCell(cell, SGL(_choices[index])")
 assert contains("Settings/SGModPage.m", "SGSetInt(_key, path.row)")
 assert contains("Shared/Lyrics/LyricsSettings.m", "SGLyricsTranslationLanguageNames(), 0")
 
@@ -325,14 +325,14 @@ print("PASS: player menu three quick actions localized; native keys / handlers p
 player_menu = (SRC / "Redesigned/Player/PlayerMenu.m").read_text(encoding="utf-8")
 assert 'title.text = SGT(@"Lyrics Source");' in player_menu
 assert 'automatic.title = SGT(@"Automatic");' in player_menu
-assert 'automatic.subtitle = current ? SGT(@"As the order chooses") : SGT(SGLyricsCreditFor(_track));' in player_menu
+assert 'automatic.subtitle = current ? SGT(@"As the order chooses") : SGT(SGLyricsCreditFor(track));' in player_menu
 assert 'row.title = SGT(SGLyricsProviderFor(key).name);' in player_menu
 assert 'row.subtitle = offer ? timingText(offer.karaokeLines) : SGT(@"Asking…");' in player_menu
 assert 'none.title = SGT(@"No Source Has Lyrics");' in player_menu
 assert 'actionWithTitle:SGT(@"Lyrics Source") image:symbol(@"quote.bubble")' in player_menu
 assert 'open.subtitle = SGT(SGLyricsCreditFor(track));' in player_menu
-assert 'if (row.key) SGLyricsChooseSource(_track, row.key);' in player_menu
-assert 'else SGLyricsChooseAutomatic(_track);' in player_menu
+assert 'if (row.key) SGLyricsChooseSource(track, row.key);' in player_menu
+assert 'else SGLyricsChooseAutomatic(track);' in player_menu
 assert 'SGLyricsOffersDidChangeNotification' in player_menu
 assert TRANSLATIONS["Asking…"] == "正在查询…"
 translator = (SRC / "Shared/LyricsTranslation/LyricsTranslation.m").read_text(encoding="utf-8")
@@ -342,8 +342,8 @@ for k in ("Apple's Translate in the lyrics' translate menu",
           "Auto mix", "Auto mix in the context menu"):
     assert k in TRANSLATIONS and TRANSLATIONS[k] != k, k
 assert "SGOnDeviceTranslatorRows()" in (SRC / "App/Pages.m").read_text(encoding="utf-8")
-assert (ROOT / "version.txt").read_text(encoding="utf-8").strip() == "1.0.0-beta.16"
-assert len(release_notes) == 40, ("beta.16 release notes unexpectedly changed", release_notes)
+assert current_version == '1.0.0-beta.24'
+assert len(release_notes) == 6, ('beta.24 release notes unexpectedly changed', release_notes)
 # The beta.15 source adds two translation settings rows to App/Pages.m.
 # The independent UIKit settings harness must provide both stubs too; a missing
 # symbol used to fail linking after all localization scans had passed.
@@ -351,7 +351,7 @@ harness_stub = (ROOT / "harness/mod-settings/stubs.m").read_text(encoding="utf-8
 assert 'NSArray<SGModRow *> *SGOnDeviceTranslatorRows(void)' in harness_stub
 assert 'SGKeyLyricsTranslateOnDevice' in harness_stub
 assert 'SGKeyLyricsAppleIntelligence' in harness_stub
-print("PASS: beta.16 40 release notes and preserved live lyrics source panel UI localized")
+print("PASS: beta.24 6 release notes and preserved live lyrics source panel UI localized")
 
 
 # AI-KEY-20261024 screenshot (beta.15): OpenAI-compatible API key alert has
@@ -389,15 +389,15 @@ assert 'SGMenuRow(@"Model", modelMenu(chosen())' in ai_source
 assert 'SGStatActionRow(@"API key",' in ai_source
 mod_rows = (SRC / "Settings/SGModPage.m").read_text(encoding="utf-8")
 assert 'SGModRow *row = SGStatRow(title, value);' in mod_rows
-assert 'row.title = SGT(title);' in mod_rows
-assert 'actionWithTitle:SGT(name)' in mod_rows
+assert 'row.title = title;' in mod_rows and 'SGFillCell(cell, SGL(row.title), shownSubtitle(row)' in mod_rows
+assert 'actionWithTitle:SGL(name)' in mod_rows
 for template in ("%@'s filters blocked this song's lyrics.",
                  "The song is too long for one answer from %@.",
                  "%@ declined to translate the song.",
                  "Add a %@ API key%@ in Mod Settings > Lyrics first."):
     assert ('stringWithFormat:SGT(@' + json.dumps(template, ensure_ascii=False) + ')') in ai_source, template
     assert template in TRANSLATIONS
-assert 'modelID ? @"" : SGT(@" and choose a model")' in ai_source
+assert 'hasModel(p, modelID) ? @"" : @" and choose a model"' in ai_source
 print("PASS: AI-KEY-20261024 dynamic provider notes, alert title, settings rows and key storage")
 
 
@@ -429,7 +429,7 @@ assert 'return SGT(name ? [name stringByReplacingOccurrencesOfString:@"_" withSt
 assert 'message:SGT(@"The icon could not be changed. Please try again.")' in icon
 pages = (SRC / "App/Pages.m").read_text(encoding="utf-8")
 assert 'SGLyricsRomanisedReplaceRow()' in pages and 'SGRLyricsHideRow()' in pages
-assert 'SGT(@"What a tap on the cover opens")' in pages
+assert '@"What a tap on the cover opens"' in pages
 player = (SRC / "Shared/Player/PlayerSettings.m").read_text(encoding="utf-8")
 assert 'SGLockScreenTranslationRow()' in player
 harness = (ROOT / "harness/mod-settings/stubs.m").read_text(encoding="utf-8")
@@ -437,16 +437,16 @@ assert 'ROW(SGLockScreenTranslationRow)' in harness
 assert 'ROW(SGLyricsRomanisedReplaceRow)' in harness
 assert 'ROW(SGRLyricsHideRow)' in harness
 home = (SRC / "Redesigned/Home/HomeSettings.m").read_text(encoding="utf-8")
-assert 'SGT(@"Show Top picks heading")' in home
-assert 'SGT(@"Title stays on scroll")' in home
+assert '@"Show Top picks heading"' in home
+assert '@"Title stays on scroll"' in home
 appearance = (SRC / "Redesigned/Kit/SGRAppearanceSettings.m").read_text(encoding="utf-8")
-assert 'SGT(@"Full bleed covers")' in appearance
+assert '@"Full bleed covers"' in appearance
 lyrics_settings = (SRC / "Shared/Lyrics/LyricsSettings.m").read_text(encoding="utf-8")
 assert 'SGLockScreenTranslationRow' in lyrics_settings
 assert 'SGLyricsRomanisedReplaceRow' in lyrics_settings
 ai_settings = (SRC / "Shared/LyricsTranslation/LyricsTranslation.m").read_text(encoding="utf-8")
 for needle in ('SGT(@"Thinking")','SGT(@"Timeout")','SGT(@"Songs per batch")',
-               'SGT(@"Batch prompt")','SGT(@"Skip saved translations")',
+               '@"Batch prompt"','@"Skip saved translations"',
                'stringWithFormat:SGT(@"%@ s")','stringWithFormat:SGT(@"%ld s")'):
     assert needle in ai_settings, ("beta.16 AI settings renderer missing", needle)
 for key in ("Show Top picks heading","Full bleed covers","Lock screen translation",

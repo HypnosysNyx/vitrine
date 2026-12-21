@@ -10,11 +10,9 @@
 // Spotify's type and its spacing are left alone: the row is 64pt for a title of 18pt, and a larger font of
 // the Kit's would be cut off by the box the element framework measured for it.
 //
-// The pills over the first row (own-playlist/01.txt:33) are a cell of the list: Add, Mix, Notes, Video,
-// Edit, Sort and Name & details. The row is closed up -- ListUXPlatform_LayoutKit.ListLayout gives every
-// item its height, so the cell can only close up where the layout asks it how tall it wants to be -- and
-// Sort and Mix are put on the ⋯ sheet instead (PlaylistMenu.x), where the rest of the row already is. The
-// cell is handed over as it lays out, so the sheet has Spotify's own buttons to fire.
+// The playlist action row keeps its measured height below iOS 26 so its glass chips can draw and respond
+// to taps. On iOS 26 and later it collapses, with the actions available from the playlist's ⋯ menu.
+// The menu uses Spotify's own controls on both paths.
 //
 // Not every cell of the list is a track row. Under the tracks Spotify puts the extender -- Recommended
 // songs, its rows and Refresh (ListUXPlatformConsumers_PlaylistExtenderImpl) -- and its heading and its
@@ -25,8 +23,9 @@
 #import "Redesigned/Kit/SGRKit.h"
 #import "Playlist.h"
 
-// Under the text rather than the whole row, as the Music app draws it; the trailing end clears the page margin.
-static const CGFloat kHairline = 0.5, kHairlineGap = 12;
+// Under the text rather than the whole row, as the Music app draws it, one pixel thick; the trailing end clears the
+// page margin.
+static const CGFloat kHairlineGap = 12;
 
 static char kRowKey, kTrackRowKey, kArtKey, kArtHolderKey, kSubtitleKey, kLineKey, kToolbarKey;
 
@@ -47,22 +46,7 @@ static void clearSurface(UIView *view) {
 }
 
 static void applyHairline(UIView *row, CGFloat leading) {
-    CALayer *line = objc_getAssociatedObject(row, &kLineKey);
-    if (!line) {
-        line = [CALayer layer];
-        line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
-        line.zPosition = 1;
-        objc_setAssociatedObject(row, &kLineKey, line, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (line.superlayer != row.layer) [row.layer addSublayer:line];
-    CGRect bounds = row.bounds;
-    CGRect frame = CGRectMake(leading, bounds.size.height - kHairline,
-                              MAX(0, bounds.size.width - leading - SGRSideMargin), kHairline);
-    if (CGRectEqualToRect(line.frame, frame)) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    line.frame = frame;
-    [CATransaction commit];
+    SGRLayoutHairline(row, &kLineKey, leading, MAX(0, row.bounds.size.width - leading - SGRSideMargin));
 }
 
 // Where the artwork has no Encore.ImageView of its own (Track.Row): the holder the picture is drawn in, a private
@@ -71,9 +55,8 @@ static UIView *artHolderIn(UIView *row) {
     SGRRowArtHolder *box = objc_getAssociatedObject(row, &kArtHolderKey);
     UIView *cached = box.view;
     if (cached && [cached isDescendantOfView:row]) return cached;
-    __block UIView *found = nil;
-    SGForEachView(row, ^(UIView *v) {
-        if (!found && [NSStringFromClass(v.class) hasSuffix:@"ImageViewHolder"]) found = v;
+    UIView *found = SGFirstView(row, ^BOOL(UIView *v) {
+        return SGClassEndsWith(v.class, @"ImageViewHolder");
     });
     if (found) {
         if (!box) {
@@ -116,6 +99,7 @@ static BOOL applyRow(UIView *cell) {
         if (![label.textColor isEqual:SGRSecondary()]) label.textColor = SGRSecondary();
     });
 
+    SGRTintPlayingRow(row, SGRPlaylistFieldColor(cell));
     applyHairline(row, leading);
     return YES;
 }
@@ -132,6 +116,7 @@ static BOOL applyRow(UIView *cell) {
 
 - (UICollectionViewLayoutAttributes *)preferredLayoutAttributesFittingAttributes:(UICollectionViewLayoutAttributes *)attributes {
     UICollectionViewLayoutAttributes *result = %orig;
+    if (SGBelowiOS26()) return result;
     if (!SGRFindByIdentifier((UIView *)self, SGRPlaylistCurationIdentifier, &kToolbarKey)) return result;
     result.size = CGSizeMake(result.size.width, 0);
     ((UIView *)self).clipsToBounds = YES;

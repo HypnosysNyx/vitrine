@@ -114,6 +114,7 @@ static NSString *storeIDKey(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         void *slot = dlsym(RTLD_DEFAULT, "_MPNowPlayingInfoPropertyiTunesStoreIdentifier");
+        if (!slot) slot = dlsym(RTLD_DEFAULT, "MPNowPlayingInfoPropertyiTunesStoreIdentifier");
         id value = slot ? (__bridge id)*(void **)slot : nil;
         key = [value isKindOfClass:NSString.class] ? value : nil;
         if (!key) SGLog(@"music haptics: MediaPlayer has no iTunes Store identifier key, the ISRC is named instead");
@@ -158,6 +159,8 @@ API_AVAILABLE(ios(18.0))
 }
 
 - (void)playerStateDidChange:(SPTPlayerState *)state {
+    // Turning In the Background off followed the track once more, to Waiting with nothing named.
+    if (!SGMusicHapticsInBackground()) return;
     [self follow:state again:NO];
 }
 
@@ -185,16 +188,20 @@ API_AVAILABLE(ios(18.0))
 
 // A status callback alone is not proof: it has to be for the identifier named, and iOS active for it.
 - (BOOL)iOSPlays {
-    return _observedActive && ([_observedCode isEqualToString:_isrc] || [_observedCode isEqualToString:_songID]);
+    if (!_observedActive) return NO;
+    if (_isrc.length && _observedCode.length && [_observedCode caseInsensitiveCompare:_isrc] == NSOrderedSame) return YES;
+    return [_observedCode isEqualToString:_isrc] || [_observedCode isEqualToString:_songID];
 }
 
 // Every change ends here: the status, and whether the mod's own stands down.
 - (void)showStatus {
     // follow: leaves Waiting only with In the Background on, iOS's switch on and a track playing.
+    BOOL listed = SGMusicHapticsListedByInstall();
     BOOL starting = _phase == SGNativeChecking || (_phase == SGNativeReady && !_graceOver);
-    SGMusicHapticsSetSystemCovers(SGMusicHapticsListedByInstall() && _enabled && _active && ([self iOSPlays] || starting));
+    SGMusicHapticsSetSystemCovers(listed && _enabled && _active && ([self iOSPlays] || starting));
     NSString *status;
     if (!_enabled) status = @"Off in iOS";
+    else if (!listed) status = @"Missing from install";
     else if (!_active) status = @"Paused in Control Center";
     else if (_phase == SGNativeChecking) status = @"Checking";
     else if (_phase == SGNativeUnavailable) status = @"Unavailable";
@@ -221,7 +228,7 @@ API_AVAILABLE(ios(18.0))
     _graceOver = NO;
     // Off before anything is asked, so no answer can arrive while the last track's is still named.
     SGNowPlayingSetExtras(@"haptics", nil, nil);
-    if (!SGMusicHapticsInBackground() || !_enabled || !track) {
+    if (!SGMusicHapticsInBackground() || (SGIsLiveContainer() && !SGMusicHapticsListedByInstall()) || !_enabled || !track) {
         self.phase = SGNativeWaiting;
         return;
     }
@@ -263,7 +270,7 @@ API_AVAILABLE(ios(18.0))
 // addStatusObserver: can answer nil while the switch in Accessibility is off, so it is asked again whenever
 // iOS's state or the app's comes back.
 - (void)observe {
-    if (_observer || !_enabled) return;
+    if (_observer || !_enabled || (SGIsLiveContainer() && !SGMusicHapticsListedByInstall())) return;
     __weak SGNativeMusicHaptics *weakSelf = self;
     _observer = [MAMusicHapticsManager.sharedManager addStatusObserver:^(NSString *code, BOOL active) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -298,35 +305,45 @@ API_AVAILABLE(ios(18.0))
 
 @end
 
+// Set up the first time In the Background is on, at launch or later; its per-track work stops while it is off.
+static SGNativeMusicHaptics *sg_native API_AVAILABLE(ios(18.0));
+
+API_AVAILABLE(ios(18.0))
+static BOOL startWatching(void) {
+    if (sg_native) return NO;
+    SGNativeMusicHaptics *native = sg_native = [SGNativeMusicHaptics new];
+    SGAddPlayerStateObserver(native);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    void (^changed)(NSNotification *) = ^(NSNotification *note) { [native systemChanged]; };
+    // iOS's own may come from any thread: heard there and handed to main without waiting (AGENTS.md).
+    void (^changedFromAnywhere)(NSNotification *) = ^(NSNotification *note) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [native systemChanged]; });
+    };
+    [center addObserverForName:MAMusicHapticsManagerActiveStatusDidChangeNotification object:nil queue:nil usingBlock:changedFromAnywhere];
+    // Not in the SDK's headers, though MediaAccessibility exports it: posted as the switch in Accessibility moves.
+    void *enabledName = dlsym(RTLD_DEFAULT, "MAMusicHapticsEnabledStatusDidChangeNotification");
+    id name = enabledName ? (__bridge id)*(void **)enabledName : nil;
+    if ([name isKindOfClass:NSString.class]) [center addObserverForName:name object:nil queue:nil usingBlock:changedFromAnywhere];
+    [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:changed];
+    dispatch_async(dispatch_get_main_queue(), ^{ [native systemChanged]; });
+    return YES;
+}
+
 %ctor {
     // MusicHaptics.x's constructor moves it too, but may run after this one.
     SGMigrateMusicHaptics();
     sg_isrcs = [NSCache new];
     sg_isrcs.countLimit = kKeptISRCs;
     if (@available(iOS 18.0, *)) {
-        static SGNativeMusicHaptics *native;
-        native = [SGNativeMusicHaptics new];
-        SGAddPlayerStateObserver(native);
-        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-        void (^changed)(NSNotification *) = ^(NSNotification *note) { [native systemChanged]; };
-        // iOS's own may come from any thread: heard there and handed to main without waiting (AGENTS.md).
-        void (^changedFromAnywhere)(NSNotification *) = ^(NSNotification *note) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [native systemChanged]; });
-        };
-        [center addObserverForName:MAMusicHapticsManagerActiveStatusDidChangeNotification object:nil queue:nil usingBlock:changedFromAnywhere];
-        // Not in the SDK's headers, though MediaAccessibility exports it: posted as the switch in Accessibility moves.
-        void *enabledName = dlsym(RTLD_DEFAULT, "MAMusicHapticsEnabledStatusDidChangeNotification");
-        id name = enabledName ? (__bridge id)*(void **)enabledName : nil;
-        if ([name isKindOfClass:NSString.class]) [center addObserverForName:name object:nil queue:nil usingBlock:changedFromAnywhere];
-        [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:changed];
         // Only In the Background's own flip: Music Haptics' would take iOS's identifier off for nothing.
         __block BOOL background = SGMusicHapticsInBackground();
-        [center addObserverForName:SGMusicHapticsSwitchesChangedNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if (background) startWatching();
+        // posted on main: HapticsSettings.m posts it from the Vibrations page's switches, whose actions UIKit runs on main.
+        [NSNotificationCenter.defaultCenter addObserverForName:SGMusicHapticsSwitchesChangedNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             if (SGMusicHapticsInBackground() == background) return;
             background = !background;
-            [native follow:SGPlayerState() again:YES];
+            if (!startWatching()) [sg_native follow:SGPlayerState() again:YES];
         }];
-        dispatch_async(dispatch_get_main_queue(), ^{ [native systemChanged]; });
     } else {
         SGSetMusicHapticsStatus(@"Needs iOS 18");
     }

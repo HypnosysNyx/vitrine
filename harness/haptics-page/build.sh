@@ -1,6 +1,4 @@
 #!/bin/sh
-# Builds the Vibrations settings harness for the simulator: Shared/Haptics' settings and control taps, the
-# Settings/ framework as they are in the tweak, stubs.m for Music Haptics.
 set -e
 SRC=$(cd "$(dirname "$0")/../../tweak/Sources" && pwd)
 OUT=$(dirname "$0")/build
@@ -12,8 +10,8 @@ xcrun -sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -fobjc-ar
     "$(dirname "$0")/main.m" "$(dirname "$0")/stubs.m" "$(dirname "$0")/../scene.m" \
     "$SRC"/Shared/Haptics/HapticsSettings.m "$SRC"/Shared/Haptics/SGVibrationsPreview.m "$SRC"/Shared/Haptics/SGFeedback.m \
     "$SRC"/Settings/SGPage.m "$SRC"/Settings/SGPageStyle.m "$SRC"/Settings/SGModPage.m "$SRC"/Settings/SGGlowSwitch.m \
-    "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SGGlass.m "$SRC"/Core/SGFlagForce.m "$SRC"/Core/SGUIMode.m \
-    "$SRC"/Core/SGL10n.m \
+    "$SRC"/Core/SGLog.m "$SRC"/Core/SGPrefs.m "$SRC"/Core/SGViewTree.m "$SRC"/Core/SGGlass.m "$SRC"/Core/SGLegacyGlass.m "$SRC"/Core/SGGlassTouch.m "$SRC"/Core/SGFlagForce.m "$SRC"/Core/SGUIMode.m \
+    "$SRC"/Core/SGL10n.m "$SRC"/Core/SGLanguage.m "$SRC"/Core/Languages/*.m \
     -framework UIKit -framework QuartzCore -framework CoreGraphics -framework Foundation \
     -o "$OUT/HapticsPageHarness.app/HapticsPageHarness"
 

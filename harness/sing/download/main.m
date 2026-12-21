@@ -217,3 +217,5 @@ int main(int argc, char **argv) {
         return failures ? 1 : 0;
     }
 }
+
+NSString *SGString(NSString *key) { return @"en"; }

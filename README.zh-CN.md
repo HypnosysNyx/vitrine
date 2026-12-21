@@ -6,7 +6,7 @@
 
 - 原版项目：[My-Name-Is-Jeff/vitrine](https://github.com/My-Name-Is-Jeff/vitrine)
 - 汉化分支：[i18n/zh-hans](https://github.com/HypnosysNyx/vitrine/tree/i18n/zh-hans)
-- 上游版本基线：**1.0.0-beta.16**
+- 上游版本基线：**1.0.0-beta.24**
 - 中文词库：[localization/zh-Hans.json](https://github.com/HypnosysNyx/vitrine/blob/i18n/zh-hans/localization/zh-Hans.json)
 - [汉化质量与实机截图回归记录](https://github.com/HypnosysNyx/vitrine/blob/i18n/zh-hans/localization/qa-history.md)
 
@@ -21,7 +21,7 @@
 3. 运行 [Build IPA from your own Spotify IPA](https://github.com/HypnosysNyx/vitrine/actions/workflows/build-ipa.yml)，选择中文分支。
 4. 从该次 Actions 运行获取构建 Artifact，使用自己的签名证书安装。Artifact 会过期；构建成功也不等于实机所有功能经过验证。
 
-已确认适配的 Spotify 版本以 [README](README.md) 所列 **9.1.78、9.1.88、9.1.90** 为准；重设计为 iOS 26+，旧版 iOS 有实验性限制。
+已确认适配的 Spotify 版本以 [README](README.md) 所列 **9.2.10、9.1.90** 为准；重设计为 iOS 26+，旧版 iOS 有实验性限制。
 
 ## 回归检查
 

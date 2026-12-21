@@ -21,9 +21,6 @@
 // The block is drawn from its own measures and type (below), not from the redesign's Kit, so it sits on
 // Spotify's sheet under either look.
 //
-// The block keeps whether it was open for the rest of the session; speed and pitch last until Spotify
-// quits.
-//
 // Under the redesign, with the player's background Fluid or Animated, a row under the block switches
 // Animated artwork (SpeedPitch.h), which the redesign's PlayerMotion.x defines.
 //
@@ -45,6 +42,12 @@ static const CGFloat kRowHeight = 56, kSliderBlockHeight = 72, kSwitchRowHeight 
 // the redesign's Kit: the sheet's side margin, the gap everything else is a multiple of, and a spring
 // that settles without overshooting.
 static const CGFloat kSideMargin = 16, kGrid = 8;
+// The panel's room over its first slider. Below iOS 26 it stands on the mod's glass, which reaches to the popover's
+// edge with no inset of the system's, and the Speed label all but touched the top; at 16pt its letters still stood
+// 13pt under the edge, closer than the side margin under the popover's large corners.
+static CGFloat panelTop(void) {
+    return SGBelowiOS26() ? 3 * kGrid : kGrid;
+}
 static const NSTimeInterval kOpenDuration = 0.45;
 
 static UIColor *primary(void) {
@@ -292,7 +295,7 @@ static void placeTick(UISlider *slider) {
 
     _row.hidden = self.panelOnly;
     _animatedRow.hidden = self.panelOnly;
-    _panel.frame = CGRectMake(0, self.panelOnly ? kGrid : kRowHeight, width, 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom);
+    _panel.frame = CGRectMake(0, self.panelOnly ? panelTop() : kRowHeight, width, 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom);
     CGFloat y = 0;
     for (NSArray<UIView *> *line in @[@[_speedName, _speedValue, _speed], @[_pitchName, _pitchValue, _pitch],
                                        @[_reverbName, _reverbValue, _reverb]]) {
@@ -301,13 +304,14 @@ static void placeTick(UISlider *slider) {
         line[2].frame = CGRectMake(side, y + 30, width - 2 * side, 36);
         [line[2] layoutIfNeeded];
         placeTick((UISlider *)line[2]);
+        // The redesign's thumb below iOS 26: a white capsule that swells into glass while it is dragged.
+        if (SGRedesignedUI()) SGGlassThumbAttach((UISlider *)line[2], CGSizeMake(34, 22));
         y += kSliderBlockHeight;
     }
     CGSize toggle = [_follows sizeThatFits:CGSizeZero];
     _follows.frame = CGRectMake(width - side - toggle.width, y + (kSwitchRowHeight - toggle.height) / 2, toggle.width, toggle.height);
     _followsName.frame = CGRectMake(side, y, CGRectGetMinX(_follows.frame) - side - kGrid, kSwitchRowHeight);
 
-    // Under the panel while it is open, under the row while it is closed.
     _animatedRow.frame = CGRectMake(0, sg_open ? CGRectGetMaxY(_panel.frame) : kRowHeight, width, kRowHeight);
     _animatedIcon.frame = _icon.frame;
     toggle = [_animated sizeThatFits:CGSizeZero];
@@ -443,6 +447,7 @@ static NSString *pitchText(float pitch) {
     _speedPending = NO;
     _speedSentAt = CACurrentMediaTime();
     SGSetPlayerSpeed(_shownSpeed);
+    SGRememberPlayerSpeed();
 }
 
 - (void)sliderMoved:(UISlider *)slider {
@@ -473,6 +478,7 @@ static NSString *pitchText(float pitch) {
         if (pitch == 0 || _shownPitch == 0) SGPlayFeedback(SGFeedbackDetent);
         _shownPitch = pitch;
         SGSetPlayerPitch(pitch);
+        SGRememberPlayerPitch();
     }
     [self showValues];
 }
@@ -516,6 +522,7 @@ static NSString *pitchText(float pitch) {
 - (void)resetPitch {
     _shownPitch = 0;
     SGSetPlayerPitch(0);
+    SGRememberPlayerPitch();
     [_pitch setValue:0 animated:YES];
     [self showValues];
 }
@@ -535,12 +542,28 @@ static NSString *pitchText(float pitch) {
     block.panelOnly = YES;
     self.view = block;
 }
+
+// Below iOS 26 the popover's own blur gives way to the ⋯ menu's glass; the popover itself stays the system's, so
+// its animation does too. The chrome is made on layout, after UIKit has put it in.
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    SGPlayerStylePanel(self.view);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    SGPlayerStylePanel(self.view);
+}
 @end
 
-void SGPlayerShowSpeedPitchPanel(UIView *from) {
+UIViewController *SGPlayerSpeedPitchPanelController(void) {
     SGSpeedPitchPanel *panel = [SGSpeedPitchPanel new];
-    panel.preferredContentSize = CGSizeMake(320, kGrid + 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom);
-    SGPresentPopover(panel, from);
+    panel.preferredContentSize = CGSizeMake(320, panelTop() + 3 * kSliderBlockHeight + kSwitchRowHeight + kPanelBottom);
+    return panel;
+}
+
+void SGPlayerShowSpeedPitchPanel(UIView *from) {
+    SGPresentPopover(SGPlayerSpeedPitchPanelController(), from);
 }
 
 #pragma mark - the player's more button
@@ -743,9 +766,8 @@ static void install(UIViewController *menu) {
     UIView *row = ((UIViewController *)self).viewIfLoaded;
     static __weak UIView *watched;
     if (watched && [watched isDescendantOfView:row]) return;
-    __block UIView *more = nil;
-    SGForEachView(row, ^(UIView *view) {
-        if (!more && [view.accessibilityIdentifier isEqualToString:@"Context menu"]) more = view;
+    UIView *more = SGFirstView(row, ^BOOL(UIView *view) {
+        return [view.accessibilityIdentifier isEqualToString:@"Context menu"];
     });
     watchMoreButton(more);
     if (more) watched = more;

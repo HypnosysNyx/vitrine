@@ -88,6 +88,10 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
     UIView *page = ((UIViewController *)self).viewIfLoaded;
     if (page) sgr_playlistRoot = page;
 }
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (SGBelowiOS26()) SGRPlaylistFindDidReturn(((UIViewController *)self).viewIfLoaded);
+}
 %end
 
 // The songs liked by one artist (CollectionArtistView: the list, then the 207pt header over it, as here).
@@ -111,7 +115,8 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
 // bottom of some playlists (This Is ...): Spotify mounts it as a plain UICollectionViewCell straight into the
 // list, outside visibleCells, where nothing else clears it and it sat on a black strip. Only the plain class:
 // the track cells are subclasses, which PlaylistRows.x already clears.
-%hook _TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView
+// The class is FTPTouchCancellingCollectionView up to 9.2.2 and FTPPlaylistCollectionView in 9.2.4 (the %ctor).
+%hook SGRPlaylistList
 - (void)layoutSubviews {
     %orig;
     UIScrollView *list = (UIScrollView *)self;
@@ -151,10 +156,13 @@ static SGRArtworkField *putFieldUnder(UIView *page) {
         @"ios-feature-freetierplaylist.pin_curation_actions": @NO,
     });
     if (!SGRedesignedUI()) return;
-    %init;
+    NSString *list = NSClassFromString(@"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView")
+        ? @"_TtC35ListUXPlatform_FreeTierPlaylistImpl25FTPPlaylistCollectionView"
+        : @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView";
+    %init(SGRPlaylistList = NSClassFromString(list));
     SGRequireClasses(@[
         @"_TtC35ListUXPlatform_FreeTierPlaylistImpl17FTPViewController",
-        @"_TtC35ListUXPlatform_FreeTierPlaylistImpl32FTPTouchCancellingCollectionView",
+        list,
         @"_TtC27CollectionArtist_ArtistImpl30CollectionArtistViewController",
         @"SPTTableView",
     ]);

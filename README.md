@@ -6,7 +6,7 @@
   <img alt="iOS" src="https://img.shields.io/badge/iOS-16.1%2B-black?logo=apple">
   <img alt="Liquid Glass" src="https://img.shields.io/badge/Liquid_Glass-iOS_26%2B-0a84ff">
   <img alt="汉化" src="https://img.shields.io/badge/语言-简体中文-EA4335">
-  <img alt="Spotify 9.1.78/9.1.88/9.1.90" src="https://img.shields.io/badge/Spotify-9.1.78_%7C_9.1.88_%7C_9.1.90-1DB954?logo=spotify&logoColor=white">
+  <img alt="Spotify 9.2.10/9.1.90" src="https://img.shields.io/badge/Spotify-9.2.10_%7C_9.1.90-1DB954?logo=spotify&logoColor=white">
   <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/github/license/HypnosysNyx/vitrine"></a>
 </p>
 
@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/HypnosysNyx/vitrine/releases"><b>📦 查看汉化版本与发布说明</b></a> ·
-  <a href="docs/releases/v1.0.0-beta.16-zh.1.md"><b>📄 本次汉化源码版说明</b></a> ·
+  <a href="docs/releases/v1.0.0-beta.24-zh.1.md"><b>📄 本次汉化源码版说明</b></a> ·
   <a href="https://github.com/HypnosysNyx/vitrine/tree/i18n/zh-hans"><b>🀄 汉化源码</b></a> ·
   <a href="https://github.com/HypnosysNyx/vitrine/actions/workflows/build-ipa.yml"><b>🛠 自行构建 IPA</b></a> ·
   <a href="https://github.com/HypnosysNyx/vitrine/issues"><b>🐛 问题反馈</b></a> ·
@@ -68,12 +68,12 @@ Vitrine 在 Spotify iOS 上提供两种相互独立的界面外观，以及播�
 
 | 项目 | 条件或说明 |
 |---|---|
-| 汉化代码基线 | **Vitrine 1.0.0-beta.16**（并非独立正式版号） |
-| Spotify iOS | 原项目明确构建、测试的版本：**9.1.78、9.1.88、9.1.90** |
+| 汉化代码基线 | **Vitrine 1.0.0-beta.24**（并非独立正式版号） |
+| Spotify iOS | 上游支持列表：**9.2.10、9.1.90** |
 | 原生外观 | **iOS 16.1+** |
 | Liquid Glass 重设计 | **iOS 26+**；较旧系统仅能实验性尝试 |
 | Live Activity | **iOS 17+** |
-| 汉化语言 | 简体中文（例如 `zh-Hans`、`zh-CN`、`zh-SG`） |
+| 汉化语言 | 在 Mod 设置中选择「简体中文」，重启后生效。自动模式跟随 Spotify |
 | 汉化分支 | [`i18n/zh-hans`](https://github.com/HypnosysNyx/vitrine/tree/i18n/zh-hans) |
 | 构建检查 | [汉化 QA 工作流](https://github.com/HypnosysNyx/vitrine/actions/workflows/check-zh-hans.yml) |
 | 安装分发 | 用户自行准备 IPA、构建并签名；**无公共可直接安装 IPA** |
@@ -138,11 +138,11 @@ make release
 - 原项目通常沿用 Spotify 的 Bundle ID，可能与已安装的 Spotify 互相覆盖或冲突；是否保留应用数据取决于签名和安装方式。请先备份重要内容。
 - `scripts/pipeline.sh <ipa> --no-flex --keep-watch` 可尝试保留 Apple Watch 应用，但原项目明确标为**未经验证**，还涉及手表芯片架构与单独签名；不要假定手表版本可直接使用。
 
-## beta.16 更新概览
+## beta.24 更新概览
 
-基于上游正式发布标签 `v1.0.0-beta.16` 的功能与修复包括：20 周年纪念图标、专辑/列表封面增强、首页精选标题、歌词页面调整、锁屏歌词译文、专辑/列表批量翻译、歌词罗马化、设备端语言包提示，以及随机播放、导入 LRC 时间轴、音量控制、歌词滚动与动态封面等方面的修复。
+此版更新了紧凑标签栏中的设置和音乐库搜索、播放列表下拉搜索、迷你播放器动画及下拉菜单定位，并修复了经典标签栏的布局问题。
 
-完整历史见 [CHANGELOG.md](CHANGELOG.md)，对应[上游 beta.16](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.16)。**上游版本的新增功能不代表本仓库已提供新签名的 IPA，也不能取代实机兼容性检查。**
+完整历史见 [CHANGELOG.md](CHANGELOG.md)，对应[上游 beta.24](https://github.com/My-Name-Is-Jeff/vitrine/releases/tag/v1.0.0-beta.24)。**上游版本的新增功能不代表本仓库已提供新签名的 IPA，也不能取代实机兼容性检查。**
 
 ## 常见问题
 
@@ -152,7 +152,7 @@ make release
 
 **为什么还有英文？** 本项目翻译的是 Vitrine 自有 Mod 界面，而非 Spotify/iOS/第三方页面。若属于 Mod 自有控件，请在本仓库 [Issues](https://github.com/HypnosysNyx/vitrine/issues)中附上截图、进入路径、Spotify 版本、iOS 版本与原生/重设计模式。
 
-**中文设置没有生效？** 优先确认系统或应用实际使用简体中文首选语言，然后重新启动应用；原版的某些界面不是 Mod 自己控制，可能继续保持原语言。
+**中文设置没有生效？** 打开 Mod Settings → App language，选择「简体中文」后重启 Spotify；原版的某些界面不是 Mod 自己控制，可能继续保持原语言。
 
 **能保证 iPhone 上没有漏译或崩溃吗？** 不能。静态词库检查、编译成功、一次构建产物都不等于在所有机型、所有页面上完成了实机验证。
 

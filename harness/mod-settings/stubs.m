@@ -41,6 +41,7 @@ ROW(SGLockScreenTranslationRow) ROW(SGLyricsRomanisedReplaceRow) ROW(SGRLyricsHi
 NSArray<SGModRow *> *SGAppFontRows(void) { return @[]; }
 NSArray<SGModRow *> *SGNativeAppearanceRows(void) { return @[]; }
 NSArray<SGModRow *> *SGRAppearanceRows(void) { return @[]; }
+SGModSection *SGRGlassSection(void) { return nil; }
 SGModSection *SGLyricsSourcesSection(BOOL namingSource) { return SGSection(nil, @[]); }
 NSArray<SGModSection *> *SGNativePlayerScreenSections(void) { return @[]; }
 NSArray<NSDictionary *> *SGBlockedArtists(void) { return @[]; }
@@ -66,3 +67,23 @@ NSArray<SGModRow *> *SGEnvironmentWarningRows(void) {
 SGModRow *SGLyricsRomanisedRow(void) { return SGOptionRow(@"Romanized lyrics", nil, @"spotifyglass.harness.romanised"); }
 // The lock screen's source order row (MotionSources.m), for AnimatedArtworkSettings.m.
 SGModRow *SGMotionSourcesRow(void) { return SGStatRow(@"Sources", ^NSString *{ return @"Canvas, Apple Music"; }); }
+
+// beta.24 modules outside this isolated settings target.
+PAGE(SGRLibrarySettingsPage) PAGE(SGLanguagePage)
+ROW(SGRSearchCodesRow) ROW(SGRSearchResultColorRow)
+NSString *SGLanguageSummary(void) { return @"English"; }
+SGModSection *SGDJLabsSection(void) { return nil; }
+SGModSection *SGDJSettingsSection(void) { return SGSection(nil, @[]); }
+NSArray<NSString *> *SGDSPSettingsSearchTerms(void) { return @[]; }
+NSArray<NSString *> *SGRNavbarSearchTerms(void) { return @[]; }
+void SGPlayerRememberSpeedPitchChanged(BOOL on) {}
+BOOL SGHapticAddonOutdated(void) { return NO; }
+BOOL SGHapticRelayAvailable(void) { return NO; }
+void SGHapticAddonShareSoon(void) {}
+void SGHapticAddonExplain(NSString *feature) {}
+void SGHapticRelaySendLockArt(void) {}
+
+// No Logos navigation bar in the simulator page harness.
+void SGDressPageBar(UIViewController *page) {}
+void SGPlacePageBar(UIViewController *page) {}
+void SGUndressPageBar(UIViewController *page) {}

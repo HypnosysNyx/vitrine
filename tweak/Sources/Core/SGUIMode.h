@@ -13,7 +13,7 @@
 
 // The redesign is Liquid Glass, and Liquid Glass is UIGlassEffect, which the system renders and which
 // no older OS can be given. Below iOS 26 the glass calls in Core/SGGlass.m and Redesigned/Kit/SGRGlass.m
-// fall back to a blur, and the redesign runs untested against an older UIKit (issue #37, iOS 17: a
+// fall back to Legacy Liquid Glass (Core/SGLegacyGlass.h) while its switch is on, or else a blur, and the redesign runs untested against an older UIKit (issue #37, iOS 17: a
 // scene-update watchdog hang). So below 26 it runs only after a warning has been accepted, which stores
 // SGKeyRedesignUntested (App/Pages.m's SGSetRedesignedUI does it), and only while it starts: a launch
 // whose main queue neither ran for 15 s nor saw Spotify leave the front is followed by one in the native
@@ -26,6 +26,12 @@ BOOL SGRedesignAvailable(void);
 BOOL SGRedesignFellBack(void);
 
 BOOL SGRedesignedUI(void);
+
+// YES below iOS 26, where the system draws no glass of its own and the mod's fallbacks (legacy glass, the capsule
+// tab bar, the Telegram alert, glassed sheets) take over: !SGRedesignAvailable(), named for what the callers mean.
+static inline BOOL SGBelowiOS26(void) {
+    return !SGRedesignAvailable();
+}
 BOOL SGNativeUI(void);
 // The stored switch rather than the launch's (below iOS 26, with the warning accepted), for settings pages opened after it was flipped: they
 // show what the restart will bring.

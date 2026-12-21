@@ -15,11 +15,18 @@ on:
         description: "Optional SHA256 of your own IPA (or use SPOTIFY_IPA_SHA256 secret)"
         required: false
         type: string
+      pixie:
+        description: "Build in Pixie, the download manager (see docs/pixie.md)"
+        default: false
+        type: boolean
       upload_method:
         description: "Where to put the result"
         default: artifacts
         type: choice
         options: [artifacts, filebin, both]
+
+permissions:
+  contents: read
 
 env:
   THEOS: ${{ github.workspace }}/theos
@@ -49,6 +56,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: theos/theos
+          ref: cdc3404953920f96877a4701ed083f64616d7d4c
           path: theos
           submodules: recursive
 
@@ -94,7 +102,9 @@ jobs:
           print(f"Verified Spotify {version} IPA identity and SHA256")
           PY
 
-      - run: make release
+      - env:
+          PIXIE: ${{ inputs.pixie && '1' || '0' }}
+        run: make release PIXIE="$PIXIE"
 
       - uses: actions/upload-artifact@v5
         if: github.event_name == 'push' || inputs.upload_method != 'filebin'

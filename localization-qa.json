@@ -1,0 +1,8 @@
+{
+  "catalog": "localization/zh-Hans.json",
+  "source_roots": ["tweak/Sources"],
+  "lookup_functions": ["SGT", "SGL"],
+  "exclude_globs": ["tweak/Sources/Core/SGL10n.m", "tweak/Sources/App/About/Licenses.m", "tweak/Sources/Core/Languages/*.m"],
+  "python_globs": ["scripts/*zh-hans*.py", "scripts/audit-mod-ui-*.py"],
+  "audit_unused_keys": false
+}

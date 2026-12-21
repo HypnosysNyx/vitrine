@@ -75,7 +75,7 @@ void SGAlbumQueueAdd(NSString *uri, void (^done)(NSUInteger, NSString *)) {
             NSArray *uris = SGAlbumQueueTrackURIs(context, uri, &reason);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (request.finished) return;
-                if (!uris) {
+                if (!uris) { 
                     if (error || status != 200) SGLog(@"album queue: context-resolve status %ld, %@", (long)status, error);
                     [request finish:0 error:error || status != 200 ? @"Spotify could not load the album. Try again." : reason];
                     return;

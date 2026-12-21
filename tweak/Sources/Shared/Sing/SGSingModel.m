@@ -1,3 +1,4 @@
+#import "Core/SGL10n.h"
 // The voice model on the phone (Sing.h): the one Voice model chooses (SGKeySingModel), the full separator-ane.mlmodelc
 // or the light separator-light.mlmodelc, each the five files of a compiled model, downloaded one by one from the
 // Hugging Face repo's folder of that name, each kept only once its size and SHA-256 are the ones pinned here, then
@@ -279,6 +280,23 @@ static NSUInteger sg_removals[2];
         sg_downloader = nil;
         sg_waitingForNetwork = NO;
         sg_lastError = error;
+        if (error && SGUseSimplifiedChinese()) {
+            if ([error containsString:@"is not the file Karaoke expects"]) {
+                sg_lastError = SGT(@"The downloaded voice model failed verification. Please try again.");
+            } else if ([error containsString:@"could not be kept"] || [error hasPrefix:@"The model could not be put in place"]) {
+                sg_lastError = SGT(@"The voice model could not be saved. Check the available space and try again.");
+            } else if ([error hasPrefix:@"The server answered "]) {
+                NSScanner *scanner = [NSScanner scannerWithString:error];
+                NSInteger code;
+                if ([scanner scanString:@"The server answered " intoString:NULL] && [scanner scanInteger:&code] &&
+                    [scanner scanString:@"for " intoString:NULL]) {
+                    sg_lastError = [NSString stringWithFormat:SGT(@"The server answered %ld for %@"), (long)code,
+                                    [error substringFromIndex:scanner.scanLocation]];
+                }
+            } else {
+                sg_lastError = SGT(@"The voice model download failed. Check your connection and try again.");
+            }
+        }
         if (!error) [NSUserDefaults.standardUserDefaults removeObjectForKey:self.model->pausedKey];
         // The update in: the old model goes now, and Sing.x loads this one the next time it wants the model.
         if (!error) SGSingRemoveOldModel();
@@ -457,7 +475,6 @@ NSString *SGSingModelSizeTextOf(SGSingModelKind kind) {
     return [NSByteCountFormatter stringFromByteCount:totalBytes(&kModels[kind]) countStyle:NSByteCountFormatterCountStyleFile];
 }
 
-// What is still to come: the files not in the staging folder yet.
 static long long bytesToCome(void) {
     const SGSingModelFiles *model = chosen();
     long long left = 0;
@@ -475,7 +492,7 @@ void SGSingDownloadModel(void) {
     long long wanted = bytesToCome() + kSpareSpace;
     if (free && free.longLongValue < wanted) {
         NSByteCountFormatterCountStyle style = NSByteCountFormatterCountStyleFile;
-        sg_lastError = [NSString stringWithFormat:@"The iPhone has %@ free, and the voice model needs %@ more.",
+        sg_lastError = [NSString stringWithFormat:SGT(@"The iPhone has %@ free, and the voice model needs %@ more."),
                         [NSByteCountFormatter stringFromByteCount:free.longLongValue countStyle:style],
                         [NSByteCountFormatter stringFromByteCount:wanted - free.longLongValue countStyle:style]];
         SGLog(@"sing: the download does not start: %@", sg_lastError);

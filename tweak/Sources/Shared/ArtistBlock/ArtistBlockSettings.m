@@ -1,4 +1,3 @@
-#import "Core/SGL10n.h"
 // The Blocked artists page: the switch, whether a featured credit counts, blocking someone off the
 // track playing now, and the list, swiped to unblock. The hook reads all of it per track, so a change
 // needs no restart.
@@ -24,7 +23,7 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
 
 - (instancetype)init {
     if (!(self = [super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
-    self.title = SGT(@"Blocked Artists");
+    self.title = SGL(@"Blocked Artists");
     _blocked = SGBlockedArtists();
     return self;
 }
@@ -51,7 +50,7 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
     if (section == SGArtistSectionMode) return SGSectionHeader(table, @"Skip when the artist is");
-    if (section == SGArtistSectionList) return SGSectionHeader(table, SGT(@"Blocked"));
+    if (section == SGArtistSectionList) return SGSectionHeader(table, @"Blocked");
     return nil;
 }
 
@@ -64,10 +63,11 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
 }
 
 - (UITableViewCell *)tableView:(UITableView *)table cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell = SGDequeueCell(table, @"artist");
+    // The choice rows set their own traits, so they keep cells of their own that no other row resets.
+    UITableViewCell *cell = SGDequeueCell(table, path.section == SGArtistSectionMode ? @"artistChoice" : @"artist");
     switch (path.section) {
         case SGArtistSectionSwitch: {
-            SGFillCell(cell, SGT(@"Skip blocked artists"), nil, nil, nil);
+            SGFillCell(cell, SGL(@"Skip blocked artists"), nil, nil, nil);
             UISwitch *toggle = [UISwitch new];
             toggle.onTintColor = SGGreen();
             toggle.on = SGFlag(SGKeyArtistBlock, NO);
@@ -77,23 +77,19 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
         }
         case SGArtistSectionMode: {
             BOOL featured = path.row == 1;
-            SGFillCell(cell, featured ? SGT(@"Main or featured") : SGT(@"The main artist"),
-                       featured ? @"Any credit on the track" : @"The first name on the track", nil, nil);
+            SGFillCell(cell, SGL(featured ? @"Main or featured" : @"The main artist"),
+                       SGL(featured ? @"Any credit on the track" : @"The first name on the track"), nil, nil);
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            if (featured == SGFlag(SGKeyArtistBlockFeatured, NO)) {
-                UIImageView *tick = SGSymbolView(@"checkmark", 13, UIImageSymbolWeightSemibold, 16);
-                tick.tintColor = SGGreen();
-                cell.accessoryView = tick;
-            }
+            SGCheckCell(cell, featured == SGFlag(SGKeyArtistBlockFeatured, NO), SGGreen());
             break;
         }
         case SGArtistSectionAdd:
-            SGFillCell(cell, SGT(@"Block from what's playing…"), nil, nil, @"person.crop.circle.badge.xmark");
+            SGFillCell(cell, SGL(@"Block from what's playing…"), nil, nil, @"person.crop.circle.badge.xmark");
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             break;
         default:
             if (!_blocked.count) {
-                SGFillCell(cell, SGT(@"No one yet"), nil, SGGrey(), nil);
+                SGFillCell(cell, SGL(@"No one yet"), nil, SGGrey(), nil);
                 break;
             }
             NSDictionary *artist = _blocked[(NSUInteger)path.row];
@@ -108,7 +104,7 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
 }
 
 - (NSString *)tableView:(UITableView *)table titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)path {
-    return @"Unblock";
+    return SGL(@"Unblock");
 }
 
 - (void)tableView:(UITableView *)table commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)path {
@@ -130,19 +126,19 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
 - (void)pickFromPlaying:(UIView *)source {
     NSArray<NSDictionary *> *artists = SGPlayingArtists();
     if (!artists.count) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGT(@"Nothing playing")
-                                                                      message:SGT(@"Play a track by the artist first, then come back here.")
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Nothing playing")
+                                                                      message:SGL(@"Play a track by the artist first, then come back here.")
                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:SGT(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:SGT(@"Block")
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:SGL(@"Block")
                                                                   message:nil
                                                            preferredStyle:UIAlertControllerStyleActionSheet];
     [artists enumerateObjectsUsingBlock:^(NSDictionary *artist, NSUInteger index, BOOL *stop) {
         BOOL blocked = SGArtistBlocked(artist[SGArtistURI]);
-        NSString *title = index == 0 ? artist[SGArtistName] : [NSString stringWithFormat:@"%@ (featured)", artist[SGArtistName]];
+        NSString *title = index == 0 ? artist[SGArtistName] : [NSString stringWithFormat:SGL(@"%@ (featured)"), artist[SGArtistName]];
         UIAlertAction *action = [UIAlertAction actionWithTitle:title style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
             SGBlockArtist(artist);
             [self reload];
@@ -150,7 +146,7 @@ typedef NS_ENUM(NSInteger, SGArtistSection) {
         action.enabled = !blocked;
         [sheet addAction:action];
     }];
-    [sheet addAction:[UIAlertAction actionWithTitle:SGT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:SGL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = source;
     sheet.popoverPresentationController.sourceRect = source.bounds;
     [self presentViewController:sheet animated:YES completion:nil];

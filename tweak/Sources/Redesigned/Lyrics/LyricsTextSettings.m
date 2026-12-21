@@ -1,5 +1,4 @@
 #import "Core/SGL10n.h"
-// Drag the three texts of a line into size order, largest first.
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
 #import "Settings/SGPageStyle.h"
@@ -23,7 +22,7 @@
     [super viewDidLoad];
     _order = [SGRLyricsTextOrder() mutableCopy];
     self.tableView.editing = YES;
-    _footer = SGNote(SGT(@"Pronunciation and translation are turned on from the button in the lyrics' corner."));
+    _footer = SGNote(@"Pronunciation and translation are turned on from the button in the lyrics' corner.");
     self.tableView.tableFooterView = _footer;
 }
 
@@ -42,7 +41,7 @@
 }
 
 - (UIView *)tableView:(UITableView *)table viewForHeaderInSection:(NSInteger)section {
-    return SGSectionHeader(table, SGT(@"Largest first"));
+    return SGSectionHeader(table, @"Largest first");
 }
 
 - (CGFloat)tableView:(UITableView *)table heightForHeaderInSection:(NSInteger)section {
@@ -58,7 +57,7 @@
     SGRLyricsText text = _order[(NSUInteger)path.row].integerValue;
     NSArray<NSString *> *sizes = @[@"Largest", @"Smaller", @"Smallest"];
     NSString *symbol = text == SGRLyricsTextLyrics ? @"music.mic" : text == SGRLyricsTextPronunciation ? @"character.phonetic" : @"character.bubble";
-    SGFillCell(cell, SGRLyricsTextName(text), sizes[MIN((NSUInteger)path.row, sizes.count - 1)], nil, symbol);
+    SGFillCell(cell, SGT(SGRLyricsTextName(text)), SGT(sizes[MIN((NSUInteger)path.row, sizes.count - 1)]), nil, symbol);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
@@ -90,5 +89,5 @@
 @end
 
 SGModRow *SGRLyricsTextSizesRow(void) {
-    return SGPageRow(SGT(@"Text sizes"), ^UIViewController *{ return [SGRLyricsTextPage new]; });
+    return SGPageRow(@"Text sizes", ^UIViewController *{ return [SGRLyricsTextPage new]; });
 }

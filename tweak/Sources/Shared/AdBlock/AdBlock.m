@@ -20,6 +20,10 @@ static NSString *const adFlags[] = {
     @"ios-feature-adssponsoredcontext.sponsored_context_mismatch_aderror_enabled",
     @"ios-feature-adssponsoredcontextnpbattachment.sponsored_npb_slot_fetch_enabled",
     @"ios-feature-nowplaying.keep_fullscreen_during_video_ads",   // 9.1.94's
+    // 9.2.2's, all off by default.
+    @"ios-feature-instreamads.enable_podcast_creator_sponsorship_npv",
+    @"ios-feature-instreamads.enable_podcast_sponsorship_static_cta_title",
+    @"ios-adsplatform-elementimpl.enpv_display_v2_enabled",
 };
 
 static NSString *const upsellFlags[] = {
@@ -50,6 +54,10 @@ static NSString *const upsellFlags[] = {
     @"ios-nowplaying-scroll-impl.membership_upsell_banner_in_about_card_enabled",
     @"ios-settings-rootpage-impl.use_compact_upsell",
     @"ios-premiumvalue.enable_premium_value",
+    // 9.2.2's, all off by default.
+    @"ios-premiumvalue.enable_premium_value_search",
+    @"ios-reinventfree-timecapupsellpage-impl.migrate_skip_next_upsell",
+    @"ios-feature-freeondemand.migrate_download_upsell",
 };
 
 // More of what Hide ads sets, by value: the ad features off, their guards and Skip buttons pinned on, and the
@@ -64,6 +72,8 @@ static NSDictionary<NSString *, NSNumber *> *adValues(void) {
             @"ios-adsnowplaying-embeddednpv-impl.embedded_ad_html_element_enabled": @NO,
             @"ios-adsnowplaying-embeddednpv-impl.reopen_refresh_enabled": @NO,
             @"ios-adsnowplaying-embeddednpv-impl.canvas_skeleton_enabled": @NO,
+            // 9.2.2's ad survey card in the player, on by default there.
+            @"ios-adsnowplaying-embeddednpv-impl.embedded_ad_survey_element_enabled": @NO,
             @"ios-feature-adonappopen.core_fetch_enabled": @NO,
             @"ios-home-evopage-impl.video_brand_ads_tagline_and_logo_enabled": @NO,
             @"ios-jam-adsdisclaimersheetpage-impl.ads_disclaimer_sheet_enabled": @NO,
@@ -100,14 +110,21 @@ static unsigned switchesNow(void) {
          | (SGHidden(SGKeyHideUpsells) ? kUpsells : 0);
 }
 
+// Asked for every flag Spotify reads: a set lookup each, not a pass over the lists.
 static NSNumber *forcedValue(NSString *key, unsigned on) {
+    static NSSet<NSString *> *ads, *upsells;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ads = [NSSet setWithObjects:adFlags count:sizeof(adFlags) / sizeof(adFlags[0])];
+        upsells = [NSSet setWithObjects:upsellFlags count:sizeof(upsellFlags) / sizeof(upsellFlags[0])];
+    });
     if (on & kAds) {
-        if (listed(key, adFlags, sizeof(adFlags) / sizeof(adFlags[0]))) return @NO;
+        if ([ads containsObject:key]) return @NO;
         NSNumber *value = adValues()[key];
         if (value) return value;
     }
     if ((on & kVideos) && [key isEqualToString:@"ios-feature-search.video_carousel_section_enabled"]) return @NO;
-    return (on & kUpsells) && listed(key, upsellFlags, sizeof(upsellFlags) / sizeof(upsellFlags[0])) ? @NO : nil;
+    return (on & kUpsells) && [upsells containsObject:key] ? @NO : nil;
 }
 
 NSNumber *SGAdBlockForcedFlag(NSString *key) {
@@ -198,13 +215,28 @@ void SGAdBlockSawOne(NSString *label) {
     }
 }
 
+void SGAdBlockAddCounts(NSString *label, NSUInteger seen, NSUInteger stopped) {
+    if (!seen && !stopped) return;
+    @synchronized (kCounts) {
+        NSMutableDictionary<NSString *, NSNumber *> *counts = countsLocked();
+        if (seen) {
+            NSString *key = checkedKey(label);
+            counts[key] = @(counts[key].unsignedIntegerValue + seen);
+        }
+        if (stopped) {
+            counts[label] = @(counts[label].unsignedIntegerValue + stopped);
+        }
+        sg_unsaved = YES;
+        saveLocked(NO);
+    }
+}
+
 NSUInteger SGAdBlockChecked(NSString *label) {
     @synchronized (kCounts) {
         return countsChecks(label) ? countsLocked()[checkedKey(label)].unsignedIntegerValue : NSNotFound;
     }
 }
 
-// Spotify leaving the screen writes what was counted since the last write.
 __attribute__((constructor)) static void saveChecksOnLeaving(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:nil
                                                 usingBlock:^(NSNotification *note) {

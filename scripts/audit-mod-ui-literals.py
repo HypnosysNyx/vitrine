@@ -21,6 +21,7 @@ UI_CONTEXT = re.compile(r'(SG\w*Row|SGNote|SGNotedSection|SGSectionFooter|'
 LEGAL_NOTICES = {"App/About/Licenses.m"}
 # Exact non-UI exceptions only: the trademarked picker catalog name and log diagnostics.
 NON_UI_LITERAL_EXCEPTIONS = {
+    ("Redesigned/ContextMenu/ContextMenu.x", "Pick your DJ"),  # Spotify action matched by fireTitle
     ("Shared/Navigation/AddTabSheet.m", "Spotify Encore"),
     ("Redesigned/Navbar/Navbar.x", "row in %@ %@, icon %@ label %@, stack %@ axis %ld dist %ld align %ld spacing %.1f autolayout %d"),
     ("Native/Navbar/Navbar.x", "row in %@ %@, icon %@ label %@, stack %@ axis %ld dist %ld align %ld spacing %.1f autolayout %d"),

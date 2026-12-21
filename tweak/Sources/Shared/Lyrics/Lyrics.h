@@ -93,8 +93,22 @@ typedef NS_ENUM(NSUInteger, SGKaraokeAlign) {
 @property (nonatomic) BOOL translationMade;
 @end
 
+BOOL SGKaraokeHasTranslations(NSArray<SGKaraokeLine *> *lines);
 // The line as one string, a space between the words that are not joined.
 NSString *SGKaraokeLineText(SGKaraokeLine *line);
+// The letters and digits of a text alone, lowercased: a pronunciation or a translation equal to its
+// line's this way reads the same as the line and is left out.
+NSString *SGLyricsBareText(NSString *text);
+// The lines as plist values (arrays, dictionaries, strings and numbers) for a file another process reads, as the
+// lock screen's large cover does (Vitrine Addon), and back: every field of each line and word, the backing and the
+// pronunciation within. A value that does not read gives nil.
+NSArray *SGKaraokeLinesPlist(NSArray<SGKaraokeLine *> *lines);
+NSArray<SGKaraokeLine *> *SGKaraokeLinesFromPlist(id plist);
+// The redesign's lyrics look as plist values, for the lock screen's large cover to draw its lines like the lyrics
+// page: "size", "spacing", "blur", "glow" and "wave" (Redesigned/Lyrics/LyricsLook.h), "order" (SGKaraokeText
+// values, largest first) and whether the lyrics menu shows "pronunciation" and "translation". Declared here for
+// Shared to ask and defined by Redesigned/Lyrics/LyricsLook.m, under either look.
+NSDictionary *SGLyricsLookPlist(void);
 // When the singing of a line is over: its own end, or its backing's when that runs on past it.
 NSInteger SGKaraokeSungEnd(SGKaraokeLine *line);
 // The one line a place with room for one names as the one being sung at `ms`. Two voices can sing
@@ -144,6 +158,12 @@ NSArray<SGKaraokeLine *> *SGKaraokeInTimeOrder(NSArray<SGKaraokeLine *> *lines);
 
 NSArray<SGKaraokeLine *> *SGKaraokeLinesForTrack(NSString *trackID);   // nil until the lyrics came
 void SGKaraokeKeepLines(NSString *trackID, NSArray<SGKaraokeLine *> *lines);
+// Shared/Pixie/OfflineLyrics.x: the lines Pixie saved for a downloaded track, for when the sources answered nothing
+// (offline). YES when it looks, and then `done` comes on the main queue, with nil lines for none; NO at once, and
+// `done` never comes, in a build without Pixie's offline lyrics.
+BOOL SGPixieSavedLines(NSString *trackID, void (^done)(NSArray<SGKaraokeLine *> *lines, NSString *provider));
+// Whether this build has Pixie's offline lyrics (Pixie in the IPA, its lyrics patch applied). Any thread.
+BOOL SGPixieOfflineLyricsOn(void);
 // Posted on the main queue, object the track's id as SGKaraokePlayingTrack names it, when lines are kept
 // for it, and when a look for its lyrics (SGKaraokeLooking) ends with none, so a reader waiting on one
 // learns the look is over.
@@ -162,9 +182,9 @@ void SGKaraokeRequestLyrics(NSString *trackID);
 // timed than the ones kept: the lyrics view was left with plain text, and Spotify may have it timed.
 void SGKaraokeAskSpotifyForTiming(NSString *trackID);
 // Forgets the track's lines and, for the track playing, asks for them again as on a first play: the sources'
-// order walked, then Spotify's own weighed against the answer. Main queue.
+// order walked, then Spotify's own weighed against the answer. While a look for it is out (SGKaraokeLooking),
+// that is done once the look ends, its answer dropped from the sources' kept ones first. Main queue.
 void SGKaraokeAskAgain(NSString *trackID);
-// Whether EeveeSpotify is injected alongside the mod.
 BOOL SGEeveeSpotifyInjected(void);
 // EeveeSpotify is injected and answers Spotify's lyrics, by its own settings (lyricsSource, and
 // patchType in its Reincarnated fork). Both answering the same request froze Spotify after launch, so
@@ -180,9 +200,17 @@ NSString *SGKaraokePlayingTrack(void);
 NSInteger SGKaraokePositionMs(void);     // negative when unknown
 // The Lyrics page's Delay: every line shows this many ms later than the song, for headphones that play
 // behind it. Whatever times lines against the position compares them with the position less this, and a
-// tap on a line seeks to its start plus this. Read at every call, so a change applies at once.
+// tap on a line seeks to its start plus this. Read at every call, so a change applies at once. It is that Delay
+// plus the playing song's own offset (below), so every reader of it times that song the same.
 #define SGKeyLyricsDelay @"spotifyglass.lyricsDelay"
 NSInteger SGKaraokeDelayMs(void);
+// One song's offset, in ms and with the same sign as the Delay (positive shows its lines later), set from the
+// redesigned player's ⋯. Kept as track id -> ms for the last 300 songs given one; 0 forgets the song's.
+#define SGKeyLyricsTrackOffsets @"spotifyglass.lyricsTrackOffsets"
+#define SGKeyLyricsTrackOffsetOrder @"spotifyglass.lyricsTrackOffsetOrder"   // the ids, oldest first
+static const NSInteger SGLyricsTrackOffsetLimitMs = 2000;
+NSInteger SGLyricsTrackOffsetMs(NSString *trackID);
+void SGLyricsSetTrackOffsetMs(NSString *trackID, NSInteger ms);
 void SGKaraokeSeek(NSInteger ms);
 id SGKaraokePlayer(void);                // SPTEsperantoPlayer, nil before the app asked it for its state
 // A track the player has reported, by its base62 id; nil for one it has not played this session.

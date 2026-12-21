@@ -124,3 +124,9 @@ Purpose: Every screenshot regression must identify a root cause, fix the visible
 - Added `#import "Core/SGL10n.h"` to the batch source. No batch behavior, API handling, user data, persisted IDs, or translated text was changed.
 - Added a project-wide regression covering every Objective-C/Logos implementation file using these helpers, requiring a direct localization-header import; this would catch both this failure and the previously fixed `PlayerVolume.m` failure before macOS compilation.
 - The CI build still needs a fresh full compile and a separate IPA build, followed by real-device verification.
+
+## 2026-12-21 · beta.24 中文迁移
+
+- 上游新增多语言设置，旧版按设备首选语言直接翻译会与手动选择冲突。统一从上游语言选择读取，简中表缺项时再查扩展词库，保留其他语言和用户数据。
+- 按新版本的暂停下载状态、标签编辑器、歌词来源菜单和显示时翻译机制迁移 52 项既有截图回归，补齐六条更新说明。加入独立进程语言选择测试，覆盖简中、英文、繁中和德语。
+- 本地完成词库、占位符、源码渲染路径与 C 测试。静态检查不代表真机验收。需在对应构建上复核语言切换、歌词弹窗、播放器菜单及可选 Pixie 页面。

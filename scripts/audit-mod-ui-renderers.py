@@ -32,6 +32,7 @@ SGT_EXACT = re.compile(r'SGT\(\s*((?:@"(?:\\.|[^"\\])*"\s*)+)\)')
 SEGMENT = re.compile(r'@("(?:\\.|[^"\\])*")')
 # Only technical raw values, not user-facing English language.
 EXCEPTIONS = {
+    ("Shared/SponsorBlock/SGSponsorBlockSettings.m", "https://sponsor.ajay.app"),  # Server URL example
     ("Shared/AudioEffects/AudioEffectsLibraryPage.m", "GraphicEQ"),  # file format identifier
     ("Shared/LyricsSources/SpicyLyrics.m", "sl_pk_..."),  # API-key placeholder example
     ("Shared/Navigation/AddTabSheet.m", "spotify:playlist:…"),  # URI example
@@ -47,6 +48,12 @@ for file in sorted(SRC.rglob("*")):
     text = file.read_text(encoding="utf-8")
     rel = file.relative_to(SRC).as_posix()
     for match in DIRECT_UI.finditer(text):
+        # These are SGModRow models, translated by shownSubtitle at display time.
+        if (rel, text[:match.start()].split("\n")[-1].strip()) in {
+            ("Shared/Player/PlayerSettings.m", "likes"),
+            ("Shared/Sing/SingSettings.m", "spatial"),
+        } and match.group().startswith(".subtitle") and match.group(1) in CATALOG:
+            continue
         name = match.group(1)
         if not re.search(r"[A-Za-z]", name) or (rel, name) in EXCEPTIONS:
             continue

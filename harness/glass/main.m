@@ -18,6 +18,9 @@
 
 // The accent is the only thing the Kit's tokens reach out for and it is not what is being looked at here.
 UIColor *SGRAccentColor(void) { return nil; }
+// SGRRepaint.x, the layer hooks that keep a glassed sheet clear of Spotify's grey: the harness has no Spotify sheet.
+__weak UIView *sgr_sheetChromeRoot = nil;
+void SGRWatchSheetPaint(UIView *root) {}
 
 static const CGFloat kButton = 48;
 
@@ -76,7 +79,6 @@ static UIView *mockButton(NSString *symbol) {
             static char keys[3][4];
             UIView *shape = SGRGlassInside(button, &keys[way][i], SGRGlassCircleSize);
             if (way == 1) {
-                // Pushed back by depth while sitting last in the subviews, the way it used to be.
                 shape.layer.zPosition = -1;
                 [button addSubview:shape];
             } else if (way == 2) {

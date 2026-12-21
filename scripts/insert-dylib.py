@@ -12,6 +12,8 @@ import sys
 LC_LOAD_WEAK_DYLIB = 0x80000018
 LC_SEGMENT_64 = 0x19
 
+if len(sys.argv) < 3:
+    sys.exit("usage: scripts/insert-dylib.py <binary> <install name, e.g. @rpath/X.dylib>")
 path, name = sys.argv[1:3]
 with open(path, "r+b") as f:
     data = bytearray(f.read())
@@ -23,7 +25,7 @@ with open(path, "r+b") as f:
     off = 32
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from("<II", data, off)
-        if cmd in (0xC, 0x18, 0x1F) and data[off + 24:off + cmdsize].split(b"\0")[0] == name.encode():
+        if (cmd & 0x7FFFFFFF) in (0xC, 0x18, 0x1F, 0x23) and data[off + 24:off + cmdsize].split(b"\0")[0] == name.encode():
             print(f"    {name} already loaded")
             sys.exit(0)
         if cmd == LC_SEGMENT_64:
@@ -37,7 +39,9 @@ with open(path, "r+b") as f:
     raw = name.encode() + b"\0"
     cmdsize = (24 + len(raw) + 7) & ~7
     end = 32 + sizeofcmds
-    if end + cmdsize > first_section or any(data[end:end + cmdsize]):
+    # Some Spotify builds leave stale, uncounted load-command bytes after the active command table.
+    # The loader stops after ncmds; this header padding is free to reuse up to the first section.
+    if end + cmdsize > first_section:
         sys.exit(f"{path}: no room for another load command")
 
     cmd = struct.pack("<IIIIII", LC_LOAD_WEAK_DYLIB, cmdsize, 24, 2, 0x10000, 0x10000) + raw

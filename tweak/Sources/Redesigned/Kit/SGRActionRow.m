@@ -1,12 +1,13 @@
-// The action row's controls: the Play capsule and the button that stands in for one of Spotify's.
-//
 // Both are drawn from what Spotify's own button shows, and neither keeps state of its own. The glyph is
 // looked for past what is hidden behind it -- a play button's glow ring is a hidden view holding an image
 // of its own, and taken for the glyph it put a soft green ring in the capsule (device, 2026-09-17) -- and
 // it is watched afterward, because Spotify swaps play for pause without laying the header out again.
+#import "Core/SGL10n.h"
 #import "Core/SGCore.h"
+#import "Settings/SGPage.h"
 #import "SGRActionRow.h"
 #import "SGRGlass.h"
+#import "SGRPass.h"
 #import "SGRRestyle.h"
 #import "SGRTokens.h"
 #import "SGRAccent.h"
@@ -19,27 +20,29 @@ static const CGFloat kGlyphSide = 44, kCapsuleLead = 4, kCapsuleTrail = 20;
 // The mirrored glyph, the size Spotify draws one inside a 48pt round button.
 static const CGFloat kMirrorGlyph = 24;
 
-static char kCapsuleGlassKey, kMirrorGlassKey;
+static char kCapsuleGlassKey, kMirrorGlassKey, kMirrorDimKey;
 
 // The glyph Spotify's button draws: an image view of the button's own size that nothing hidden is in the
 // way of. `side` is the size to match, 0 for any image view that is showing.
 static UIImageView *glyphIn(UIView *button, CGFloat side) {
     __block UIImageView *glyph = nil;
-    SGForEachView(button, ^(UIView *v) {
-        if (glyph || ![v isKindOfClass:UIImageView.class] || !((UIImageView *)v).image) return;
-        if (side > 0 && (fabs(v.bounds.size.width - side) > 2 || fabs(v.bounds.size.height - side) > 2)) return;
+    SGFirstView(button, ^BOOL(UIView *v) {
+        if (![v isKindOfClass:UIImageView.class] || !((UIImageView *)v).image) return NO;
+        if (side > 0 && (fabs(v.bounds.size.width - side) > 2 || fabs(v.bounds.size.height - side) > 2)) return NO;
         for (UIView *up = v; up && up != button; up = up.superview) {
-            if (up.hidden || up.alpha <= 0.01) return;
+            if (up.hidden || up.alpha <= 0.01) return NO;
         }
         glyph = (UIImageView *)v;
+        return glyph != nil;
     });
     return glyph;
 }
 
 static NSString *wordIn(UIView *button) {
     __block NSString *word = nil;
-    SGForEachView(button, ^(UIView *v) {
-        if (!word && v.accessibilityLabel.length) word = v.accessibilityLabel;
+    SGFirstView(button, ^BOOL(UIView *v) {
+        if (v.accessibilityLabel.length) word = v.accessibilityLabel;
+        return word != nil;
     });
     return word;
 }
@@ -83,9 +86,14 @@ static UIFont *capsuleFont(void) {
     return self;
 }
 
+// Where the word starts: after the glyph, or, with no glyph (a show's Follow), as far in as it ends.
+- (CGFloat)sgr_wordStart {
+    return _glyph.image ? kCapsuleLead + kGlyphSide : kCapsuleTrail;
+}
+
 - (CGFloat)sgr_width {
     [_title sizeToFit];
-    return kCapsuleLead + kGlyphSide + ceil(_title.bounds.size.width) + kCapsuleTrail;
+    return [self sgr_wordStart] + ceil(_title.bounds.size.width) + kCapsuleTrail;
 }
 
 - (void)layoutSubviews {
@@ -99,8 +107,8 @@ static UIFont *capsuleFont(void) {
         SGRGlassCapsuleInside(self, &kCapsuleGlassKey, bounds.size, YES);
     }
     // Given more room than the word asks for, the glyph and the word stay together in the middle.
-    CGFloat lead = kCapsuleLead + MAX(0, round((bounds.size.width - [self sgr_width]) / 2));
-    _glyph.frame = CGRectMake(lead, round((bounds.size.height - kGlyphSide) / 2), kGlyphSide, kGlyphSide);
+    CGFloat spare = MAX(0, round((bounds.size.width - [self sgr_width]) / 2));
+    _glyph.frame = CGRectMake(kCapsuleLead + spare, round((bounds.size.height - kGlyphSide) / 2), kGlyphSide, kGlyphSide);
     // Spotify's glyph comes on a 48pt canvas and is scaled down into the frame; one drawn tight is shown at
     // its own size instead of blown up to fill it.
     CGSize image = _glyph.image.size;
@@ -108,8 +116,8 @@ static UIFont *capsuleFont(void) {
     if (_glyph.contentMode != mode) _glyph.contentMode = mode;
     [_title sizeToFit];
     CGSize text = _title.bounds.size;
-    _title.frame = CGRectMake(CGRectGetMaxX(_glyph.frame), round((bounds.size.height - text.height) / 2),
-                              MAX(0, bounds.size.width - kCapsuleTrail - CGRectGetMaxX(_glyph.frame)), text.height);
+    CGFloat start = spare + [self sgr_wordStart];
+    _title.frame = CGRectMake(start, round((bounds.size.height - text.height) / 2), MAX(0, bounds.size.width - kCapsuleTrail - start), text.height);
 }
 
 - (void)feedFrom:(UIView *)source {
@@ -136,6 +144,11 @@ static UIFont *capsuleFont(void) {
     if (![_glyph.tintColor isEqual:content]) _glyph.tintColor = content;
 
     if (glyph.image && _glyph.image != glyph.image) {
+        // The first glyph moves the word over and widens the capsule.
+        if (!_glyph.image) {
+            [self setNeedsLayout];
+            [self.superview setNeedsLayout];
+        }
         _glyph.image = [glyph.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         static dispatch_once_t once;
         dispatch_once(&once, ^{
@@ -156,6 +169,7 @@ static UIFont *capsuleFont(void) {
 }
 
 - (void)sgr_down {
+    if (SGUseLegacyGlass() && objc_getAssociatedObject(self, &kCapsuleGlassKey)) return;    // the glass answers the press itself
     SGRAnimate(SGRMotionPress, ^{ self.transform = CGAffineTransformMakeScale(0.94, 0.94); }, nil);
 }
 
@@ -165,6 +179,11 @@ static UIFont *capsuleFont(void) {
 
 - (void)sgr_tap {
     SGRActivate(self.source);
+    // As the mirror does: a word that changes with the tap (Follow becoming Following) has no glyph to watch.
+    SGRRepeatViewPass(self, @[@0.3, @1.0], ^(UIView *view) {
+        SGRPlayCapsule *capsule = (SGRPlayCapsule *)view;
+        if (capsule.source) [capsule feedFrom:capsule.source];
+    });
 }
 
 @end
@@ -175,12 +194,13 @@ static UIFont *capsuleFont(void) {
 // hides while off) is on. `found` says whether the button has such a dot at all.
 static BOOL indicatorOn(UIView *button, BOOL *found) {
     __block UIView *dot = nil;
-    SGForEachView(button, ^(UIView *v) {
-        if (dot || v == button || [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UILabel.class]) return;
+    SGFirstView(button, ^BOOL(UIView *v) {
+        if (v == button || [v isKindOfClass:UIImageView.class] || [v isKindOfClass:UILabel.class]) return NO;
         CGSize size = v.bounds.size;
-        if (size.width < 2 || size.width > 8 || size.height < 2 || size.height > 8) return;
+        if (size.width < 2 || size.width > 8 || size.height < 2 || size.height > 8) return NO;
         CGColorRef paint = v.layer.backgroundColor;
         if (paint && CGColorGetAlpha(paint) > 0.5) dot = v;
+        return dot != nil;
     });
     if (found) *found = dot != nil;
     for (UIView *up = dot; up && up != button; up = up.superview) {
@@ -231,10 +251,23 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
         ((UIView *)objc_getAssociatedObject(self, &kMirrorGlassKey)).hidden = YES;
         return;
     }
-    SGRGlassInside(self, &kMirrorGlassKey, SGRGlassCircleSize);
+    // A page's Back and ⋯ (and the circles pinned beside them) dimmed as the tab bar's glass is, below iOS 26.
+    if (self.sharedGlass) {
+        ((UIView *)objc_getAssociatedObject(self, &kMirrorGlassKey)).hidden = YES;
+    } else {
+        UIView *glass = SGRGlassInside(self, &kMirrorGlassKey, SGRGlassCircleSize);
+        SGRDarkenGlass(glass, &kMirrorDimKey, SGRGlassCircleSize / 2, SGRBarDim);
+    }
     _glyph.frame = CGRectMake(round((bounds.size.width - kMirrorGlyph) / 2), round((bounds.size.height - kMirrorGlyph) / 2),
                               kMirrorGlyph, kMirrorGlyph);
     _download.frame = _glyph.frame;
+}
+
+- (void)setSharedGlass:(BOOL)sharedGlass {
+    if (_sharedGlass == sharedGlass) return;
+    _sharedGlass = sharedGlass;
+    ((UIView *)objc_getAssociatedObject(self, &kMirrorGlassKey)).hidden = sharedGlass;
+    [self setNeedsLayout];
 }
 
 - (void)didMoveToWindow {
@@ -359,7 +392,12 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
 
     if (self.readState) {
         BOOL on = NO;
-        if (self.readState(&on)) [self sgr_showOn:on off:self.stateOffSymbol on:self.stateOnSymbol source:source];
+        if (self.readState(&on)) {
+            [self sgr_showOn:on off:self.stateOffSymbol on:self.stateOnSymbol source:source];
+            // A show's bell says on or off in its value.
+            NSString *value = source.accessibilityValue;
+            if (value != self.accessibilityValue && ![value isEqualToString:self.accessibilityValue]) self.accessibilityValue = value;
+        }
         else [self sgr_followDownload:self.window ? 2 : 0];
         BOOL known = _stateShown >= 0;
         if (_glyph.hidden == known) _glyph.hidden = !known;
@@ -373,9 +411,21 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
     if ([self sgr_feedDownloadFrom:source]) return;
     if ([self sgr_feedAddToFrom:source]) return;
 
-    UIImageView *glyph = glyphIn(source, 0);
     NSString *word = source.accessibilityLabel ?: wordIn(source);
     if (word && ![self.accessibilityLabel isEqualToString:word]) self.accessibilityLabel = word;
+    if (self.ownGlyph && self.fallbackGlyph) {
+        UIViewContentMode mode = UIViewContentModeCenter;
+        if (_glyph.contentMode != mode) _glyph.contentMode = mode;
+        if (_glyph.image != self.fallbackGlyph) {
+            _takenGlyph = nil;
+            _glyph.image = self.fallbackGlyph;
+        }
+        UIColor *own = self.glyphColor ?: SGRPrimary();
+        if (![_glyph.tintColor isEqual:own]) _glyph.tintColor = own;
+        return;
+    }
+
+    UIImageView *glyph = glyphIn(source, 0);
     // A button that says "on" with its dot is drawn in our colors, on and off. One expected to have a dot
     // and found without keeps Spotify's colors, which are then all that tells on from off.
     BOOL hasDot = NO;
@@ -414,6 +464,7 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
 }
 
 - (void)sgr_down {
+    if (SGUseLegacyGlass() && (self.sharedGlass || objc_getAssociatedObject(self, &kMirrorGlassKey))) return;    // the glass answers the press itself
     SGRAnimate(SGRMotionPress, ^{ self.transform = CGAffineTransformMakeScale(0.92, 0.92); }, nil);
 }
 
@@ -422,8 +473,13 @@ static BOOL indicatorOn(UIView *button, BOOL *found) {
 }
 
 - (void)sgr_tap {
-    if ([self.source.accessibilityIdentifier hasPrefix:@"Components.UI.ContextMenuButton"]) SGAlbumQueueMarkSource(self.source);
-    SGRActivate(self.source);
+    if (self.activateInstead && self.activateInstead(self)) return;
+    if (self.willActivate) self.willActivate(self);
+    UIView *source = self.source;
+    // Spotify's own button is off, so a tap on it would do nothing either.
+    if ([source isKindOfClass:UIControl.class] && !((UIControl *)source).enabled) return;
+    if ([source.accessibilityIdentifier hasPrefix:@"Components.UI.ContextMenuButton"]) SGAlbumQueueMarkSource(source);
+    SGRActivate(source);
     // The word is watched where Spotify writes it, but a button that rebuilds its content on the state it
     // just took writes the new word into a label the watch has never seen. So a tap, and only a tap, asks
     // the button again a moment later, which also moves the watch onto whatever label it ended up with. The
@@ -473,12 +529,17 @@ SGRMirrorButton *SGRPinnedMoreRecentButton(void) {
 @end
 @implementation SGRPinnedMoreRecorder
 - (void)sgr_moreTapped:(SGRMirrorButton *)button {
+    SGRPinnedMoreNoteTap(button);
+}
+@end
+
+void SGRPinnedMoreNoteTap(UIView *button) {
+    if (![button isKindOfClass:SGRMirrorButton.class]) return;
     sg_morePage = button.superview;
-    sg_moreButton = button;
+    sg_moreButton = (SGRMirrorButton *)button;
     sg_moreTappedAt = CACurrentMediaTime();
     SGAlbumQueueMarkSource(button.superview);
 }
-@end
 
 // Over the page's list and its header both, and put back on top whenever Spotify adds to the page.
 static void keepOnTop(UIView *page, UIView *button) {
@@ -486,22 +547,53 @@ static void keepOnTop(UIView *page, UIView *button) {
     else if (page.subviews.lastObject != button) [page bringSubviewToFront:button];
 }
 
-// Level with the window's safe area at the top, kCornerSide in from the trailing edge of the page. The height is measured in the window and converted back, never from the page's own safe area: a
+static const CGFloat kSheetBarHeight = 56;   // the Find page's SPNavigationBar
+
+// Whether the page is presented in one of Navigation's sheets (NavigationUI_SheetImpl).
+static BOOL inSheet(UIView *page) {
+    for (UIResponder *r = page; r; r = r.nextResponder) {
+        if (SGClassNamed(r.class, @"NavigationUI_SheetImpl")) return YES;
+    }
+    return NO;
+}
+
+// Level with the window's safe area at the top, kCornerSide in from the leading or trailing edge of the
+// page. The height is measured in the window and converted back, never from the page's own safe area: a
 // page under a navigation bar counts the bar into its inset, so the playlist's read 116 where the window's
 // reads 62 and the button sat a bar's height below the back button. The inset from the side is taken from
 // the page's own bounds and not converted from the window: the swipe back slides the page across the
 // window, and a frame converted from the window's x would hold the button still while the page left under
 // it, over the screen below, until the page was gone and took it along.
-static void placeInCorner(UIView *page, UIView *button) {
+static const CGFloat kCornerGap = 8;
+
+static void placeInCorner(UIView *page, UIView *button, BOOL leading, NSUInteger slot) {
     UIWindow *window = page.window;
     UIView *space = window ?: page;
     CGFloat side = SGRGlassCircleSize;
-    CGFloat x = page.bounds.size.width - kCornerSide - side;
+    CGFloat step = (side + kCornerGap) * slot;
+    CGFloat x = leading ? kCornerSide + step : page.bounds.size.width - kCornerSide - side - step;
     CGFloat y = space.safeAreaInsets.top;
-    if (window) y = [page convertPoint:CGPointMake(0, y) fromView:nil].y;
+    if (window) {
+        // A page a sheet is being presented over, or has just been dismissed from, is moved down and scaled by UIKit
+        // for the length of the transition (the presenting view at {16, 47}, then back at {0, 0} with the pinned
+        // buttons left at y=0). A pass inside it converted the window's inset into the displaced page and got 0, and no pass
+        // came after the page was home, so Back and ⋯ stuck to the top of the screen. While the page is moved down
+        // and scaled the inset is the window's own, which is where the page is about to be.
+        CGRect inWindow = [page convertRect:page.bounds toView:nil];
+        BOOL displaced = SGBelowiOS26() && CGRectGetMinY(inWindow) > 1 && fabs(inWindow.size.width - page.bounds.size.width) > 0.5;
+        if (!displaced) y = [page convertPoint:CGPointMake(0, y) fromView:nil].y;
+        // An iPad's page column starts below the status bar: centred in the navigation bar, as Spotify's back button is.
+        BOOL settingsBack = leading && SGBelowiOS26() && [page.nextResponder isKindOfClass:SGPage.class];
+        if (y < 0 && !settingsBack) y = MAX(0, (page.safeAreaInsets.top - side) / 2);
+    }
+    // A page in a sheet (the Add songs sheet's Find) has no status bar over it: its bar is the sheet's own row,
+    // kSheetBarHeight high, with the circle centred in it.
+    if (inSheet(page)) y = (kSheetBarHeight - side) / 2;
     CGRect frame = CGRectMake(x, y, side, side);
     if (!CGRectIsEmpty(frame) && !CGRectEqualToRect(button.frame, frame)) button.frame = frame;
 }
+
+void (*SGRPinnedMoreHook)(SGRMirrorButton *button);
 
 SGRMirrorButton *SGRPinnedMore(UIView *page, const void *key, UIView *source) {
     if (!page) return nil;
@@ -521,6 +613,69 @@ SGRMirrorButton *SGRPinnedMore(UIView *page, const void *key, UIView *source) {
     keepOnTop(page, button);
     if (source) [button feedFrom:source];
     if (button.hidden != (source == nil)) button.hidden = source == nil;
-    placeInCorner(page, button);
+    placeInCorner(page, button, NO, 0);
+    if (SGRPinnedMoreHook && source) SGRPinnedMoreHook(button);
     return button;
+}
+
+SGRMirrorButton *SGRPinnedTrailing(UIView *page, const void *key, UIView *source, NSUInteger slot, UIImage *glyph) {
+    if (!page) return nil;
+    SGRMirrorButton *button = objc_getAssociatedObject(page, key);
+    if (!button) {
+        button = [[SGRMirrorButton alloc] initWithFrame:CGRectZero];
+        button.glyphColor = SGRPrimary();
+        objc_setAssociatedObject(page, key, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (button.fallbackGlyph != glyph) button.fallbackGlyph = glyph;
+    keepOnTop(page, button);
+    if (source) [button feedFrom:source];
+    if (button.hidden != (source == nil)) button.hidden = source == nil;
+    placeInCorner(page, button, NO, slot);
+    return button;
+}
+
+#pragma mark - the page's pinned back button
+
+static char kBackButtonKey;
+
+static SGRMirrorButton *pinBack(UIView *page, UIView *source) {
+    SGRMirrorButton *button = objc_getAssociatedObject(page, &kBackButtonKey);
+    if (!button) {
+        button = [[SGRMirrorButton alloc] initWithFrame:CGRectZero];
+        button.fallbackGlyph = [UIImage systemImageNamed:@"chevron.left"];
+        button.glyphColor = SGRPrimary();
+        button.accessibilityLabel = source.accessibilityLabel ?: SGT(@"Back");
+        objc_setAssociatedObject(page, &kBackButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    keepOnTop(page, button);
+    // Spotify's own back button, once mirrored: only the mirror is seen or fired.
+    SGRConceal(source);
+    if (source) [button feedFrom:source];
+    if (button.hidden != (source == nil)) button.hidden = source == nil;
+    placeInCorner(page, button, YES, 0);
+    return button;
+}
+
+SGRMirrorButton *SGRPinnedBack(UIView *page, UIView *searchRoot) {
+    static char kSourceKey;
+    if (@available(iOS 26.0, *)) return nil;
+    if (!page) return nil;
+    return pinBack(page, SGRFindByIdentifier(searchRoot, @"Components.Header.UI.BackButton", &kSourceKey));
+}
+
+void SGRPlacePinnedBack(UIView *page) {
+    if (@available(iOS 26.0, *)) return;
+    UIView *button = page ? objc_getAssociatedObject(page, &kBackButtonKey) : nil;
+    if (!button) return;
+    keepOnTop(page, button);
+    placeInCorner(page, button, YES, 0);
+}
+
+SGRMirrorButton *SGRPinnedBackIn(UIView *page) {
+    return page ? objc_getAssociatedObject(page, &kBackButtonKey) : nil;
+}
+
+SGRMirrorButton *SGRPinnedBackOf(UIView *page, UIView *source) {
+    if (@available(iOS 26.0, *)) return nil;
+    return page ? pinBack(page, source) : nil;
 }

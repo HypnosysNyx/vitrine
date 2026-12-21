@@ -5,6 +5,7 @@
 #import "Shared/Lyrics/Lyrics.h"
 #import "Shared/LyricsSources/LyricsSources.h"
 #import "Shared/AlbumQueue/AlbumQueue.h"
+#import "Settings/SGPage.h"
 #import "Settings/SGPageStyle.h"
 #import "LyricsTranslation.h"
 #import "BatchTranslation.h"
@@ -30,12 +31,12 @@ static BOOL sg_translating;
 
 static UIWindow *normalAppWindow(UIWindow *preferred) {
     if (preferred && !preferred.hidden && preferred.windowLevel == UIWindowLevelNormal &&
-        ![NSStringFromClass(preferred.class) isEqualToString:@"SGRSheetWindow"]) {
+        !SGClassIs(preferred.class, @"SGR26SheetWindow")) {
         return preferred;
     }
     for (UIWindow *w in preferred.windowScene.windows) {
         if (!w.hidden && w.windowLevel == UIWindowLevelNormal &&
-            ![NSStringFromClass(w.class) isEqualToString:@"SGRSheetWindow"]) {
+            !SGClassIs(w.class, @"SGR26SheetWindow")) {
             return w;
         }
     }
@@ -45,7 +46,7 @@ static UIWindow *normalAppWindow(UIWindow *preferred) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
         for (UIWindow *w in ((UIWindowScene *)scene).windows) {
             if (!w.hidden && w.windowLevel == UIWindowLevelNormal &&
-                ![NSStringFromClass(w.class) isEqualToString:@"SGRSheetWindow"]) {
+                !SGClassIs(w.class, @"SGR26SheetWindow")) {
                 return w;
             }
         }
@@ -120,10 +121,6 @@ void SGBatchTranslationMarkSource(UIView *view) {
     } else {
         sg_pendingURI = nil;
     }
-}
-
-BOOL SGBatchTranslationIsRunning(void) {
-    return sg_translating;
 }
 
 static NSArray<NSString *> *textsOfLines(NSArray<SGKaraokeLine *> *lines) {
@@ -305,9 +302,7 @@ static void filterCandidateSongs(NSArray<NSString *> *trackIDs, NSString *target
 
 #pragma mark - Batch translation execution
 
-// The Swift translator returns dynamic language names and occasionally an
-// English NSError description. Keep the original diagnostic in logs and
-// localize only the Vitrine-owned batch progress notice.
+
 static NSString *localizedBatchError(NSString *error) {
     if (!error.length || !SGUseSimplifiedChinese()) return error;
     NSString *known = SGT(error);
@@ -352,8 +347,34 @@ static NSString *localizedBatchError(NSString *error) {
             return [NSString stringWithFormat:SGT(format), translated];
         }
     }
-    SGLog(@"lyrics batch: untranslated error: %@", error);
+    NSString *advice = SGLyricsErrorAdvice(error);
+    if (advice) return advice;
     return SGT(@"Batch translation could not be completed. Please try again.");
+}
+
+static void showBatchErrorAlert(NSString *error) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *title = SGLyricsErrorTitle(error);
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGT(title)
+                                                                       message:localizedBatchError(error) preferredStyle:UIAlertControllerStyleAlert];
+        SGPresentDark(alert);
+        if ([error hasPrefix:@"Download "]) {
+            [alert addAction:[UIAlertAction actionWithTitle:SGT(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+            UIAlertAction *open = [UIAlertAction actionWithTitle:SGT(@"Open Settings") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [SGOnDeviceTranslation openTranslateSettings];
+            }];
+            [alert addAction:open];
+            alert.preferredAction = open;
+        } else {
+            [alert addAction:[UIAlertAction actionWithTitle:SGT(@"Dismiss") style:UIAlertActionStyleCancel handler:nil]];
+            UIAlertAction *open = [UIAlertAction actionWithTitle:SGT(@"Open Settings") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                SGOpenModSettings(nil);
+            }];
+            [alert addAction:open];
+            alert.preferredAction = open;
+        }
+        [SGTopController() presentViewController:alert animated:YES completion:nil];
+    });
 }
 
 void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindow *window) {
@@ -487,13 +508,12 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                         if (error || !results.count) {
                             processChunk = nil;
                             sg_translating = NO;
-                            NSString *title = completed > 0
-                                ? [NSString stringWithFormat:SGT(@"Translated %lu of %lu"), (unsigned long)completed, (unsigned long)total]
-                                : SGT(@"Translation Failed");
-                            NSString *detail = localizedBatchError(error ?: SGT(@"Could not read reply"));
-                            [SGAlbumQueueNotice showIn:window title:title detail:detail symbol:@"exclamationmark.circle" persistent:NO];
                             if (completed > 0) {
+                                NSString *title = [NSString stringWithFormat:SGT(@"Translated %lu of %lu"), (unsigned long)completed, (unsigned long)total];
+                                [SGAlbumQueueNotice showIn:window title:title detail:localizedBatchError(error ?: @"Could not read reply") symbol:@"exclamationmark.circle" persistent:NO];
                                 [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
+                            } else {
+                                showBatchErrorAlert(error ?: @"Could not read reply");
                             }
                             return;
                         }
@@ -519,7 +539,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                             NSString *detail = lastError ? localizedBatchError(lastError) : [NSString stringWithFormat:SGT(@"%lu songs saved"), (unsigned long)completed];
                             [SGAlbumQueueNotice showIn:window title:title detail:detail symbol:@"exclamationmark.circle" persistent:NO];
                         } else {
-                            [SGAlbumQueueNotice showIn:window title:SGT(@"Translation Failed") detail:localizedBatchError(lastError ?: SGT(@"Could not translate songs")) symbol:@"exclamationmark.circle" persistent:NO];
+                            showBatchErrorAlert(lastError ?: @"Could not translate songs");
                         }
                         if (completed > 0) {
                             [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
@@ -546,12 +566,12 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
                                 [err containsString:@"does not work in this language"]) {
                                 translateNext = nil;
                                 sg_translating = NO;
-                                NSString *title = completed > 0
-                                    ? [NSString stringWithFormat:SGT(@"Translated %lu of %lu"), (unsigned long)completed, (unsigned long)total]
-                                    : SGT(@"Translation Failed");
-                                [SGAlbumQueueNotice showIn:window title:title detail:localizedBatchError(err) symbol:@"exclamationmark.circle" persistent:NO];
                                 if (completed > 0) {
+                                    NSString *title = [NSString stringWithFormat:SGT(@"Translated %lu of %lu"), (unsigned long)completed, (unsigned long)total];
+                                    [SGAlbumQueueNotice showIn:window title:title detail:localizedBatchError(err) symbol:@"exclamationmark.circle" persistent:NO];
                                     [NSNotificationCenter.defaultCenter postNotificationName:SGLyricsTranslationsDidChangeNotification object:nil];
+                                } else {
+                                    showBatchErrorAlert(err);
                                 }
                                 return;
                             }
@@ -575,6 +595,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
 @interface SGBatchTranslateRow : UIButton
 @property (nonatomic, copy) NSString *uri;
 @property (nonatomic, weak) UIViewController *menuController;
+@property (nonatomic, weak) UIWindow *configuredWindow;   // the menu's window when its actions were made
 @end
 
 @implementation SGBatchTranslateRow {
@@ -624,6 +645,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
 - (void)configureForURI:(NSString *)uri menuController:(UIViewController *)menu {
     _uri = [uri copy];
     _menuController = menu;
+    _configuredWindow = menu.viewIfLoaded.window;
     BOOL isAlbum = SGAlbumQueueIsAlbumURI(uri);
     NSString *rowTitle = SGT(isAlbum ? @"Translate Album" : @"Translate Playlist");
     _title.text = rowTitle;
@@ -673,7 +695,7 @@ void SGBatchTranslateURI(NSString *uri, SGBatchTranslationEngine engine, UIWindo
         action.subtitle = SGT(@"Add an API key in Mod Settings > Lyrics");
         [items addObject:action];
     }
-    self.menu = [UIMenu menuWithTitle:SGT(rowTitle) image:[UIImage systemImageNamed:@"translate"] identifier:nil options:0 children:items];
+    self.menu = [UIMenu menuWithTitle:rowTitle image:[UIImage systemImageNamed:@"translate"] identifier:nil options:0 children:items];
     self.enabled = YES;
 }
 @end
@@ -698,7 +720,9 @@ void SGBatchTranslationInstall(UIViewController *menu) {
         sg_pendingURI = nil;
         if (!uri) {
             typedef UIView *(*RecentPageFn)(void);
-            RecentPageFn recentPage = (RecentPageFn)dlsym(RTLD_DEFAULT, "SGRPinnedMoreRecentPage");
+            static RecentPageFn recentPage;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ recentPage = (RecentPageFn)dlsym(RTLD_DEFAULT, "SGRPinnedMoreRecentPage"); });
             UIView *page = recentPage ? recentPage() : nil;
             if (page) uri = SGResolveEntityURIForView(page);
         }
@@ -717,7 +741,11 @@ void SGBatchTranslationInstall(UIViewController *menu) {
         row = [[SGBatchTranslateRow alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(menu, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    [row configureForURI:uri menuController:menu];
+    // The menu lays out many times while it shows; its actions are made again only for another track, menu or
+    // window, as the settings they read cannot change while the menu covers the app.
+    if (![row.uri isEqualToString:uri] || row.menuController != menu || row.configuredWindow != menu.viewIfLoaded.window) {
+        [row configureForURI:uri menuController:menu];
+    }
 
     CGFloat rowHeight = MAX(56, [UIFont preferredFontForTextStyle:UIFontTextStyleBody].lineHeight + 24);
     CGFloat width = table.bounds.size.width;

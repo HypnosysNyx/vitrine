@@ -2,18 +2,28 @@
 // sends it again each time the line changes. Spotify itself only ever sees its own dictionary back.
 //
 // The timer runs only while the sound moves, and wakes once for the next time the line can change: the
-// next start or end of a line or word the line shown hangs on. While the lyrics or the player's track
-// are not in yet it looks four times a second. The lock screen keeps the line it was left on until the
-// sound starts again.
+// next start or end of a line or word the line shown hangs on. While the player's track is not in yet it
+// looks four times a second, and while the lyrics are not in, every five seconds that nothing is out for
+// them. The lock screen keeps the line it was left on until the sound starts again.
+//
+// While the large cover shows the song's whole lyrics over its Canvas (Vitrine Addon below iOS 26, which says so in the
+// state of kSGRelayLockGestureArea), the line is there already, larger: the player's row shows the artist again until
+// the lyrics go.
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import "Core/SGCore.h"
 #import "LockScreenLyrics.h"
 #import "Shared/Lyrics/Lyrics.h"
+#import "Shared/LyricsTranslation/LyricsTranslation.h"
 #import "Headers/SPTPlayer.h"
+#import "Shared/Haptics/SGHapticRelay.h"
+#import "Shared/AnimatedArtwork/AnimatedArtwork.h"
+#import <notify.h>
 
-// How often to look while the line cannot be worked out yet.
+// How often to look while the player's track lags behind the info.
 static const NSTimeInterval kTick = 0.25;
+// How often to look while a track's lyrics are not in and nothing is out for them.
+static const NSTimeInterval kAskAgain = 5;
 // About what the lock screen's artist row fits before it cuts the text off.
 static const NSUInteger kMaxChars = 30;
 
@@ -27,6 +37,8 @@ static dispatch_source_t sg_timer;
 static CFAbsoluteTime sg_due;
 // SGKeyLockScreenTranslation, read at launch.
 static BOOL sg_translation;
+// The large cover's lyrics are up (Vitrine Addon): the artist stays.
+static BOOL sg_coverLyrics;
 
 static NSString *textOf(NSArray<SGKaraokeWord *> *words) {
     SGKaraokeLine *line = [SGKaraokeLine new];
@@ -84,17 +96,44 @@ static double elapsedAt(NSDictionary *info, CFAbsoluteTime reportedAt, CFAbsolut
 
 // nil between lines and for a track without synced lyrics, plain text included. Past a line's end by
 // SGKaraokeBreakMs, with the next line at least that far off, the artist comes back. With translations on, a
-// line that has one shows it instead. `wait` is the playback time in seconds until it can change: kTick while it
-// cannot be worked out yet, negative for not again.
+// line that has one shows it instead. `wait` is the playback time in seconds until it can change: kTick or kAskAgain
+// while it cannot be worked out yet, negative for not again.
 static NSString *lineFor(NSDictionary *info, double elapsed, NSTimeInterval *wait) {
     *wait = kTick;
+    // Only while the large cover's lyrics are switched on and picked: a MediaRemoteUI that went away with them up left the
+    // state set, which its next start clears.
+    if (sg_coverLyrics && SGLockCoverLyricsWanted() && SGLockCoverLyricsPicked()) {
+        *wait = -1;   // looked at again as the lyrics go
+        return nil;
+    }
     SPTPlayerState *state = [(id<SPTPlayer>)SGKaraokePlayer() state];
     // The player's track can lag behind the now playing info; its lyrics would then be another song's.
-    if (![state.track.trackTitle isEqualToString:info[MPMediaItemPropertyTitle]]) return nil;
+    // That lag is a moment's. Titles that stay apart (another device's song, a title Spotify writes two ways) are
+    // looked at less and less often, not four times a second for the whole track with the screen off.
+    static NSString *apart;
+    static int looks;
+    NSString *title = info[MPMediaItemPropertyTitle];
+    if (![state.track.trackTitle isEqualToString:title]) {
+        if (!(apart == title || [apart isEqualToString:title])) {
+            apart = title;
+            looks = 0;
+        }
+        looks++;
+        *wait = looks <= 12 ? kTick : looks <= 24 ? 1 : kAskAgain;
+        return nil;
+    }
+    apart = nil;
     NSString *trackID = SGKaraokePlayingTrack();
+    // An episode or an ad has no id, and has none until the next track's info comes.
+    if (!trackID) {
+        *wait = -1;
+        return nil;
+    }
     NSArray<SGKaraokeLine *> *lines = SGKaraokeLinesForTrack(trackID);
     if (!lines) {
         SGKaraokeRequestLyrics(trackID);
+        // A look that ends posts SGKaraokeLinesKeptNotification; a lost one is asked again after a pause that posts nothing.
+        *wait = SGKaraokeLooking(trackID) ? -1 : kAskAgain;
         return nil;
     }
     *wait = -1;
@@ -109,6 +148,7 @@ static NSString *lineFor(NSDictionary *info, double elapsed, NSTimeInterval *wai
     if (index < 0) return nil;
     BOOL nextFarOff = index + 1 == (NSInteger)lines.count || lines[index + 1].start - position > SGKaraokeBreakMs;
     if (position > lines[index].end + SGKaraokeBreakMs && nextFarOff) return nil;
+    if (sg_translation) SGLyricsSyncSavedTranslationOnce(trackID, lines);
     SGKaraokeLine *line = (sg_translation ? translatedLine(lines[index]) : nil);
     if (!line && SGFlag(SGKeyLyricsRomanised, NO) && SGFlag(SGKeyLyricsRomanisedReplace, NO)) {
         line = SGLyricsRomanisedLine(lines[index], SGLyricsLooksJapanese(lines));
@@ -144,6 +184,7 @@ static double rateOf(NSDictionary *info) {
 }
 
 static void tick(void);
+static BOOL playingBy(NSDictionary *info);
 
 // Main thread, as everything the timer touches is. Stops the timer, or arms it to look again `wait`
 // seconds of the song's time from now; a negative wait leaves it to Spotify's next info.
@@ -182,7 +223,8 @@ static void tick(void) {
     double elapsed = elapsedAt(info, reportedAt, now);
     NSTimeInterval wait;
     NSString *line = lineFor(info, elapsed, &wait);
-    lookIn(wait, info);
+    // A paused song's line stands still; Spotify's info as it plays again arms the timer.
+    lookIn(playingBy(info) ? wait : -1, info);
     if (line == sg_shownLine || [line isEqualToString:sg_shownLine]) return;
     sg_shownLine = line;
     sg_resending = YES;
@@ -265,6 +307,25 @@ static void lookNow(void) {
         delay = now;
         dispatch_async(dispatch_get_main_queue(), ^{ lookNow(); });
     }];
+    // The large cover's lyrics coming or going: the artist back at once, or the line.
+    static int areaToken;
+    notify_register_dispatch(kSGRelayLockGestureArea, &areaToken, dispatch_get_main_queue(), ^(int t) {
+        uint64_t state = 0;
+        if (notify_get_state(t, &state) != NOTIFY_STATUS_OK) return;
+        BOOL shown = SGLockGestureAreaRead(state).lyricsShown;
+        if (shown == sg_coverLyrics) return;
+        sg_coverLyrics = shown;
+        tick();
+    });
+    // The Canvas picked: the line is back at once, whatever the area's state says.
+    static int canvasToken;
+    notify_register_dispatch(kSGRelayLockModeCanvas, &canvasToken, dispatch_get_main_queue(), ^(int t) {
+        if (!sg_coverLyrics) return;
+        sg_coverLyrics = NO;
+        tick();
+    });
+    uint64_t lastArea = 0;
+    if (notify_get_state(areaToken, &lastArea) == NOTIFY_STATUS_OK) sg_coverLyrics = SGLockGestureAreaRead(lastArea).lyricsShown;
     // The timer waits for Spotify to report a playing track; nothing before that has a line to show.
     SGLog(@"lock screen lyrics: on%@", sg_translation ? @", translations" : @"");
 }

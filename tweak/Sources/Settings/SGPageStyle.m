@@ -1,6 +1,5 @@
 #import "SGPageStyle.h"
 #import "Core/SGCore.h"
-#import "Core/SGL10n.h"
 
 // The rows' title font of Spotify's settings list ([0]) and of its side drawer ([1]).
 static UIFont *sg_spotifyFont[2];
@@ -28,14 +27,14 @@ BOOL SGAccessibilityTextSize(void) {
 
 static CGFloat textHeight(NSString *text, UIFont *font, CGFloat width) {
     if (!text.length) return 0;
-    return ceil([SGT(text) boundingRectWithSize:CGSizeMake(MAX(1, width), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
+    return ceil([text boundingRectWithSize:CGSizeMake(MAX(1, width), CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin
                                 attributes:@{NSFontAttributeName: font} context:nil].size.height);
 }
 
 CGFloat SGSliderTextHeight(NSString *title, NSString *subtitle, CGFloat width) {
     CGFloat line = ceil(SGTitleFont().lineHeight);
-    CGFloat height = SGAccessibilityTextSize() ? textHeight(SGT(title), SGTitleFont(), width) + line : line;
-    return height + textHeight(SGT(subtitle), SGSubtitleFont(), width);
+    CGFloat height = SGAccessibilityTextSize() ? textHeight(title, SGTitleFont(), width) + line : line;
+    return height + textHeight(subtitle, SGSubtitleFont(), width);
 }
 
 CGFloat SGLayOutSliderText(UILabel *title, UILabel *value, UILabel *subtitle, CGFloat x, CGFloat y, CGFloat width) {
@@ -75,10 +74,9 @@ UIImageView *SGSymbolView(NSString *name, CGFloat size, UIImageSymbolWeight weig
     return view;
 }
 
-// A gray note in a wrapper view, for the table header and footer.
 UIView *SGNote(NSString *text) {
     UILabel *label = [UILabel new];
-    label.text = SGT(text);
+    label.text = SGL(text);
     label.font = SGSubtitleFont();
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = SGGrey();
@@ -109,8 +107,8 @@ static CGFloat barsHeight(UIView *view) {
     UIWindow *window = view.window;
     __block CGFloat top = window.bounds.size.height;
     SGForEachView(window, ^(UIView *v) {
-        NSString *name = NSStringFromClass(v.class);
-        BOOL bar = [name containsString:@"NowPlaying_BarPageImpl"] || [name isEqualToString:@"_TtC23NavigationUI_TabBarImpl10TabBarView"];
+        // The cached class tests: this walks the whole window on every layout of every settings page.
+        BOOL bar = SGClassNamed(v.class, @"NowPlaying_BarPageImpl") || SGClassIs(v.class, @"_TtC23NavigationUI_TabBarImpl10TabBarView");
         if (!bar || v.hidden || v.alpha == 0 || v.bounds.size.height == 0) return;
         top = MIN(top, SGFrameIn(v, window).origin.y);
     });
@@ -119,8 +117,12 @@ static CGFloat barsHeight(UIView *view) {
 
 // The now playing bar and the tab bar float over the content, and the safe area does not cover
 // them, so the pages inset themselves by however much of the window the bars take.
+CGFloat SGBarBottomInsetForView(UIView *view) {
+    return MAX(0, barsHeight(view) - view.safeAreaInsets.bottom);
+}
+
 void SGInsetForBars(UITableView *table) {
-    CGFloat bottom = MAX(0, barsHeight(table) - table.safeAreaInsets.bottom);
+    CGFloat bottom = SGBarBottomInsetForView(table);
     if (table.contentInset.bottom == bottom) return;
     UIEdgeInsets inset = table.contentInset;
     inset.bottom = bottom;
@@ -200,8 +202,8 @@ const CGFloat SGSectionGap = 20;
 // with an optional symbol in the leading slot.
 void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UIColor *color, NSString *symbolName) {
     UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
-    content.text = SGT(title);
-    content.secondaryText = SGT(subtitle);
+    content.text = title;
+    content.secondaryText = subtitle;
     content.textProperties.font = SGTitleFont();
     content.textProperties.color = color ?: UIColor.whiteColor;
     content.secondaryTextProperties.font = SGSubtitleFont();
@@ -220,8 +222,12 @@ void SGFillCell(UITableViewCell *cell, NSString *title, NSString *subtitle, UICo
 }
 
 UIView *SGSectionHeader(UITableView *table, NSString *title) {
+    return SGSectionHeaderAsIs(table, SGL(title));
+}
+
+UIView *SGSectionHeaderAsIs(UITableView *table, NSString *title) {
     UILabel *label = [UILabel new];
-    label.text = SGT(title).uppercaseString;
+    label.text = title.uppercaseString;
     label.font = SGSubtitleFont();
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = SGGrey();
@@ -240,7 +246,7 @@ static CGFloat footerTextHeight(UITableView *table, NSString *text) {
     // An inset grouped table narrows its footers by its side margins, and the label wraps at that width.
     CGFloat inset = table.style == UITableViewStyleInsetGrouped ? table.layoutMargins.left + table.layoutMargins.right : 0;
     CGFloat width = MAX(table.bounds.size.width - inset - 32, 100);
-    return ceil([SGT(text) boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX)
+    return ceil([text boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX)
                                    options:NSStringDrawingUsesLineFragmentOrigin
                                 attributes:@{NSFontAttributeName: SGSubtitleFont()}
                                    context:nil].size.height);
@@ -248,7 +254,7 @@ static CGFloat footerTextHeight(UITableView *table, NSString *text) {
 
 UIView *SGSectionFooter(UITableView *table, NSString *text) {
     UILabel *label = [UILabel new];
-    label.text = SGT(text);
+    label.text = text;
     label.font = SGSubtitleFont();
     label.adjustsFontForContentSizeCategory = YES;
     label.textColor = SGGrey();
@@ -267,6 +273,13 @@ CGFloat SGSectionFooterHeight(UITableView *table, NSString *text) {
 UITableViewCell *SGDequeueCell(UITableView *table, NSString *identifier) {
     return [table dequeueReusableCellWithIdentifier:identifier]
         ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+}
+
+void SGCheckCell(UITableViewCell *cell, BOOL checked, UIColor *color) {
+    UIImageView *tick = checked ? SGSymbolView(@"checkmark", 13, UIImageSymbolWeightSemibold, 16) : nil;
+    tick.tintColor = color;
+    cell.accessoryView = tick;
+    cell.accessibilityTraits = UIAccessibilityTraitButton | (checked ? UIAccessibilityTraitSelected : 0);
 }
 
 // The rows' titles are the font most of the list's labels between 13 and 18 pt have: 13 pt in 9.1.78's settings
@@ -306,6 +319,18 @@ UIViewController *SGTopController(void) {
     }
     while (top.presentedViewController) top = top.presentedViewController;
     return top;
+}
+
+void SGShareFile(NSURL *file, UIActivityViewControllerCompletionWithItemsHandler done) {
+    UIViewController *top = SGTopController();
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    if (done) sheet.completionWithItemsHandler = done;
+    sheet.popoverPresentationController.sourceView = top.view;
+    [top presentViewController:sheet animated:YES completion:nil];
+}
+
+BOOL SGIsAlertController(UIViewController *controller) {
+    return [controller isKindOfClass:UIAlertController.class] || [controller conformsToProtocol:@protocol(SGAlertScreen)];
 }
 
 @interface SGPopoverStyle : NSObject <UIPopoverPresentationControllerDelegate>
@@ -352,4 +377,18 @@ void SGOpenURL(NSString *url) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [UIApplication.sharedApplication openURL:target options:@{} completionHandler:nil];
     });
+}
+
+void SGOfferRestart(NSString *message) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:SGL(@"Restart Spotify") message:SGL(message) preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Later") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Restart now") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGRestartSpotify(); }]];
+    [SGTopController() presentViewController:alert animated:YES completion:nil];
+}
+
+void SGShowNotice(UIViewController *owner, NSString *title, NSString *message) {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    UIViewController *presenter = owner ?: SGTopController();
+    [presenter presentViewController:alert animated:YES completion:nil];
 }

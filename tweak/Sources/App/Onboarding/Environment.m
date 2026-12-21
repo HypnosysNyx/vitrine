@@ -86,7 +86,6 @@ static SGProblem fellBack(void) {
                  UIDevice.currentDevice.systemVersion]];
 }
 
-// One problem is the alert's title and message; several are a paragraph each under a count.
 static void tell(NSArray<SGProblem> *list) {
     NSString *title = list.count == 1 ? SGT(list[0][0]) : [NSString stringWithFormat:SGT(@"%lu things to know"), (unsigned long)list.count];
     NSMutableArray<NSString *> *paragraphs = [NSMutableArray array];
@@ -97,6 +96,8 @@ static void tell(NSArray<SGProblem> *list) {
                                                                   message:[paragraphs componentsJoinedByString:@"\n\n"]
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:SGT(@"OK") style:UIAlertActionStyleCancel handler:nil]];
+    // Said at launch too, over whatever is on top, where the alert would take the system's style.
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
@@ -141,10 +142,10 @@ static void offerCleanup(void) {
         });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:SGT(@"Keep") style:UIAlertActionStyleCancel handler:nil]];
+    SGPresentDark(alert);
     [SGTopController() presentViewController:alert animated:YES completion:nil];
 }
 
-// What about the install is worth saying.
 static NSArray<SGProblem> *installProblems(void) {
     NSMutableArray<SGProblem> *list = [NSMutableArray array];
     if (SGEeveeSpotifyInjected()) [list addObject:eevee()];
@@ -157,15 +158,22 @@ static NSArray<SGProblem> *installProblems(void) {
 NSArray<SGModRow *> *SGEnvironmentWarningRows(void) {
     NSMutableArray<SGModRow *> *rows = [NSMutableArray array];
     if (SGEeveeSpotifyInjected())
-        [rows addObject:SGWarningRow(SGT(@"EeveeSpotify is injected too"), SGT(@"Tap for what that does"), ^{ tell(@[eevee()]); })];
-    if (otherVersion())
-        [rows addObject:SGWarningRow([NSString stringWithFormat:SGT(@"Made for Spotify %@"), joined(SGSpotifySupportedVersions, @"and")],
-                                     [NSString stringWithFormat:SGT(@"This is %@. Tap for what that does"), SGSpotifyVersion()],
-                                     ^{ tell(@[version()]); })];
+        [rows addObject:SGWarningRow(@"EeveeSpotify is injected too", @"Tap for what that does", ^{ tell(@[eevee()]); })];
+    // Formats are looked up before they are filled in, so these rows come already in the app language.
+    if (otherVersion()) {
+        SGModRow *row = SGWarningRow([NSString stringWithFormat:SGL(@"Made for Spotify %@"), joined(SGSpotifySupportedVersions, @"and")],
+                                     [NSString stringWithFormat:SGL(@"This is %@. Tap for what that does"), SGSpotifyVersion()],
+                                     ^{ tell(@[version()]); });
+        row.subtitleTranslated = YES;
+        [rows addObject:row];
+    }
     if (withoutAppChanges())
-        [rows addObject:SGWarningRow(SGT(@"Installed without the app changes"), SGT(@"Tap for what that does"), ^{ tell(@[appChanges()]); })];
-    if (chromaLeftovers().count)
-        [rows addObject:SGWarningRow(SGT(@"Chroma left files behind"), [NSString stringWithFormat:SGT(@"%@ Vitrine never uses. Tap to delete"), sizeOf(chromaLeftovers())], ^{ offerCleanup(); })];
+        [rows addObject:SGWarningRow(@"Installed without the app changes", @"Tap for what that does", ^{ tell(@[appChanges()]); })];
+    if (chromaLeftovers().count) {
+        SGModRow *row = SGWarningRow(@"Chroma left files behind", [NSString stringWithFormat:SGL(@"%@ Vitrine never uses. Tap to delete"), sizeOf(chromaLeftovers())], ^{ offerCleanup(); });
+        row.subtitleTranslated = YES;
+        [rows addObject:row];
+    }
     return rows;
 }
 
@@ -181,7 +189,7 @@ static void whenClear(NSInteger tries, void (^then)(void)) {
     // them lands nowhere, so this one waits its turn. It also waits for the app to be in front, so it is
     // not shown, and counted as told, to someone who sent Spotify away in its first seconds.
     BOOL front = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
-    if (!front || !top || SGOnboardingShowing() || [top isKindOfClass:UIAlertController.class]) {
+    if (!front || !top || SGOnboardingShowing() || SGIsAlertController(top)) {
         if (tries <= 0) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kRetry * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             whenClear(tries - 1, then);

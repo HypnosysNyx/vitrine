@@ -65,6 +65,7 @@ struct SGDSPEngine {
     Effect effects[SlotCount];
     float gainTarget, threshold, release;
     float gain, limiter;              // the gain reached and the limiter's own, as the last block left them
+    float balanceTarget[2], balance[2];   // the left and right gains the balance asks for, and the ones reached
 
     // The render thread's alone.
     uint32_t fill;                    // frames in the block being gathered
@@ -131,6 +132,7 @@ SGDSPEngine *SGDSPEngineCreate(double sampleRate) {
     engine->rate = sampleRate;
     storeDouble(&engine->rateBits, sampleRate);
     engine->gain = engine->gainTarget = engine->limiter = 1;
+    engine->balance[0] = engine->balance[1] = engine->balanceTarget[0] = engine->balanceTarget[1] = 1;
     SGDSPEngineSetOutput(engine, 0, -0.1, 60);
     startOver(engine);
     return engine;
@@ -150,6 +152,8 @@ static void dropAll(SGDSPEngine *engine, double rate) {
     storeDouble(&engine->rateBits, rate);
     engine->release = (float)exp(-1000 / (engine->releaseMS * rate));
     engine->gain = engine->gainTarget;
+    engine->balance[0] = engine->balanceTarget[0];
+    engine->balance[1] = engine->balanceTarget[1];
     engine->limiter = 1;
     pthread_mutex_unlock(&engine->lock);
     for (int s = 0; s < SlotCount; s++) {
@@ -215,6 +219,21 @@ static void crossfade(SGDSPEngine *engine, Slot slot, float *left, float *right)
     effect->fade = false;
 }
 
+// Each side's gain moving to its target over the block, like the output gain's own; answers whether it did
+// anything, which centred and settled it does not.
+static bool balance(SGDSPEngine *engine, float *left, float *right) {
+    float *from = engine->balance, *to = engine->balanceTarget;
+    if (from[0] == 1 && from[1] == 1 && to[0] == 1 && to[1] == 1) return false;
+    float stepLeft = (to[0] - from[0]) / kSGDSPEngineBlock, stepRight = (to[1] - from[1]) / kSGDSPEngineBlock;
+    for (uint32_t i = 0; i < kSGDSPEngineBlock; i++) {
+        left[i] *= from[0] == to[0] ? to[0] : from[0] + stepLeft * (i + 1);
+        right[i] *= from[1] == to[1] ? to[1] : from[1] + stepRight * (i + 1);
+    }
+    from[0] = to[0];
+    from[1] = to[1];
+    return true;
+}
+
 // The gain, moving to a new one over the block, then a limiter with no lookahead: it clamps a peak the
 // sample it comes, stereo linked, and lets go at the release's pace.
 static void output(SGDSPEngine *engine, float *left, float *right) {
@@ -243,6 +262,8 @@ static bool process(SGDSPEngine *engine, float *left, float *right) {
         else continue;
         active = true;
     }
+    // After the stereo effects, which would mix the sides back together, and before the limiter that sees the peaks.
+    if (balance(engine, left, right)) active = true;
     active = active || engine->gain != 1 || engine->gainTarget != 1 || engine->limiter != 1;
     if (active) output(engine, left, right);
     return active;
@@ -367,6 +388,14 @@ void SGDSPEngineSetOutput(SGDSPEngine *engine, double postGainDB, double limiter
     pthread_mutex_unlock(&engine->lock);
 }
 
+void SGDSPEngineSetBalance(SGDSPEngine *engine, double balance) {
+    balance = fmax(-1, fmin(1, balance));
+    pthread_mutex_lock(&engine->lock);
+    engine->balanceTarget[0] = balance > 0 ? (float)(1 - balance) : 1;
+    engine->balanceTarget[1] = balance < 0 ? (float)(1 + balance) : 1;
+    pthread_mutex_unlock(&engine->lock);
+}
+
 void SGDSPEngineSetCompander(SGDSPEngine *engine, bool on, double timeConstant, const double frequencies[7], const double gains[7]) {
     if (!on) {
         install(engine, SlotCompander, NULL);
@@ -479,6 +508,14 @@ bool SGDSPEngineSetGraphicEq(SGDSPEngine *engine, bool on, const char *nodes, ch
         install(engine, SlotGraphicEq, NULL);
         copyError(error, errorSize, "Not in AutoEq's GraphicEQ format (\"GraphicEQ: 20 -1.2; 21 -1.1; ...\")");
         return false;
+    }
+    // A flat curve would be a convolution with a single impulse, so no stage is run for it.
+    bool flat = true;
+    for (int i = 0; i < curve.count && flat; i++) flat = curve.gains[i] == 0;
+    if (flat) {
+        SGDSPFreeGraphicEq(&curve);
+        install(engine, SlotGraphicEq, NULL);
+        return true;
     }
     int taps = 0;
     float *impulse = SGDSPDesignGraphicEq(&curve, engine->rate, &taps);

@@ -46,7 +46,7 @@ static void offerWhenClear(NSInteger tries) {
     UIViewController *top = SGTopController();
     // The tour, the signing sheet and Spotify's own alerts own the screen first; a sheet presented
     // from one of them lands nowhere, so this one waits its turn and gives up rather than nagging.
-    if (!top || SGOnboardingShowing() || [top isKindOfClass:UIAlertController.class]) {
+    if (!top || SGOnboardingShowing() || SGIsAlertController(top)) {
         if (tries <= 0) {
             SGLog(@"update notice: the screen stayed busy, %@ waits for Mod Settings", version);
             return;
@@ -76,12 +76,13 @@ static void offerWhenClear(NSInteger tries) {
             SGOpenURL(release.url);
         }]];
     [sheet addAction:[UIAlertAction actionWithTitle:SGT(@"Not now") style:UIAlertActionStyleCancel handler:nil]];
+    // Presented at launch from whatever is on top, the alert would take the system's style; the mod's are dark.
+    SGPresentDark(sheet);
     [top presentViewController:sheet animated:YES completion:nil];
     SGLog(@"update notice: offered %@ over %@", version, NSStringFromClass(top.class));
 }
 
 void SGWatchForUpdates(void) {
-    // Once per launch, a few seconds after Spotify first comes to the front.
     static BOOL launched;
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil
@@ -94,6 +95,7 @@ void SGWatchForUpdates(void) {
             if (tell && SGUpdateVersion()) {   // the last check knows one already
                 offerWhenClear(kTries);
             } else if (tell) {
+                // posted on main: Update.m posts it from a dispatch_async to the main queue once a check ends.
                 __block id landed = [NSNotificationCenter.defaultCenter addObserverForName:SGUpdateCheckedNotification
                                                                                     object:nil
                                                                                      queue:NSOperationQueue.mainQueue

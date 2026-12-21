@@ -19,6 +19,19 @@ typedef NS_ENUM(NSInteger, SGLockArtwork) {
 };
 // Off below iOS 26, which has no animated artwork on the lock screen.
 SGLockArtwork SGLockScreenArtwork(void);
+// Below iOS 26 with a jailbreak: the song's Canvas, or Apple Music's animated cover, in place of the lock screen's own
+// large cover (a tap on its player's cover opens it), by Vitrine Addon in SpringBoard (Shared/Haptics/SGHapticRelay.h).
+// Off until switched on.
+#define SGKeyLockCoverAddon @"spotifyglass.lockscreen.cover.addon"
+// The song's lyrics over that Canvas, drawn live as the lyrics page draws them (LockScreenAddonLyrics.x), with a button
+// in the lock screen player's header, in the place of its small cover while the large one is open, between them and the
+// Canvas. On until switched off; nothing shows until the Canvas switch is on too, and nothing is fetched until the lyrics
+// are picked with the button.
+#define SGKeyLockCoverLyrics @"spotifyglass.lockscreen.cover.addon.lyrics"
+// Both switches on below iOS 26: the song's lines are wanted for the large cover, under either look.
+BOOL SGLockCoverLyricsWanted(void);
+// Whether the lyrics are picked with the large cover's button, as SpringBoard last told Spotify. Main queue.
+BOOL SGLockCoverLyricsPicked(void);
 // Under Moving artwork with lyrics, LyricsArtwork.x says whether the playing track has no synced lines (YES), so
 // LockScreenMotion.x shows its moving artwork plain, as Moving artwork does, or has them (NO), so it takes it off
 // for the lyrics' clips. Main queue.
@@ -28,6 +41,8 @@ static inline BOOL SGLockArtworkShowsLyrics(SGLockArtwork artwork) {
 }
 // How the lyrics are drawn, stored as the index of SGLyricsClipStyle (Still unless changed).
 #define SGKeyLockScreenLyricsStyle @"spotifyglass.lockscreen.lyricsStyle"
+// Off until switched on: a line with a translation shows it dimmed under it, in the next line's place.
+#define SGKeyLockScreenLyricsTranslation @"spotifyglass.lockscreen.lyricsTranslation"
 // Off until switched on: the lock screen widget's star switches the choice between a choice with lyrics and
 // one without (LockScreenStar.x), and takes the place of Spotify's like and dislike buttons. StarBack is the
 // choice the star left, to go back to.
@@ -37,7 +52,7 @@ static inline BOOL SGLockArtworkShowsLyrics(SGLockArtwork artwork) {
 #define SGKeyMotionLowData @"spotifyglass.motion.lowdata"
 
 typedef NS_ENUM(NSInteger, SGMotionShape) {
-    SGMotionSquare,   // 1:1
+    SGMotionSquare,
     SGMotionTall,     // 3:4
 };
 
@@ -45,6 +60,14 @@ typedef NS_ENUM(NSInteger, SGMotionShape) {
 // `pixels` is the width it is shown at; the closest stream at or above it is downloaded.
 void SGMotionAlbumCover(NSString *artist, NSString *album, SGMotionShape shape, CGFloat pixels,
                         void (^done)(NSURL *file));
+
+// The editions of the album that have an animated cover of their own, by the catalog's names (Midnights, Midnights
+// (3am Edition)), or nil when the catalog could not be asked. One search each call, so call it for a person's choice
+// only. Main queue.
+void SGMotionAlbumEditions(NSString *artist, NSString *album, void (^done)(NSArray<NSString *> *names));
+// Chooses the edition whose animated cover SGMotionAlbumCover gives for the album, and drops the cover kept for the
+// album, so the next SGMotionAlbumCover asks again. Main queue.
+void SGMotionSetAlbumEdition(NSString *artist, NSString *album, NSString *edition);
 
 // The artist's logo from Apple Music, a transparent PNG `pixels` wide, or nil. Main queue.
 void SGMotionArtistLogo(NSString *artist, CGFloat pixels, void (^done)(UIImage *logo));

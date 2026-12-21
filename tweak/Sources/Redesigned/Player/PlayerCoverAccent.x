@@ -153,7 +153,7 @@ static void paintImageView(UIImageView *view) {
 static void paintBackground(UIView *view) {
     UIColor *original = objc_getAssociatedObject(view, &kOriginalKey);
     UIColor *current = view.backgroundColor;
-    if (!original && !SGRPlayerAccentLike(current)) return;
+    if (!original && (!current || current == UIColor.clearColor || !SGRPlayerAccentLike(current))) return;
     if (!original) {
         original = current;
         objc_setAssociatedObject(view, &kOriginalKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -298,11 +298,9 @@ static void paintBar(UIView *bar) {
 
 void SGRPlayerSetCoverAccent(UIColor *cover) {
     NSInteger rgb = -1;
-    CGFloat h, s, v, a;
-    if ([cover getHue:&h saturation:&s brightness:&v alpha:&a] && s >= 0.15) {
-        // Bright and clear enough to read on the dark player, the hue kept.
-        UIColor *bright = [UIColor colorWithHue:h saturation:MIN(0.85, MAX(0.45, s)) brightness:MAX(0.9, v) alpha:1];
-        CGFloat r, g, b;
+    UIColor *bright = SGRBrightTint(cover);
+    if (bright) {
+        CGFloat r, g, b, a;
         [bright getRed:&r green:&g blue:&b alpha:&a];
         rgb = ((NSInteger)lround(r * 255) << 16) | ((NSInteger)lround(g * 255) << 8) | (NSInteger)lround(b * 255);
     }
@@ -321,9 +319,11 @@ void SGRPlayerSetCoverAccent(UIColor *cover) {
     %orig;
     if (sg_cover < 0 && !objc_getAssociatedObject(self, &kTintedKey)) return;
     UIView *stack = sg_stack, *bar = sgr_nowPlayingRoot, *button = (UIView *)self;
+    UIWindow *window = button.window;
+    if (!window) return;
     // A descendant shares the stack's window, so a button in another (or the stack off screen) skips the walk up.
-    if (stack && button.window == stack.window && [button isDescendantOfView:stack]) SGRPlayerPaintCover(button);
-    else if (bar && (isBarButton(button) || isBarButton(button.superview)) && [button isDescendantOfView:bar]) paintTree(button);
+    if (stack && window == stack.window && [button isDescendantOfView:stack]) SGRPlayerPaintCover(button);
+    else if (bar && window == bar.window && (isBarButton(button) || isBarButton(button.superview)) && [button isDescendantOfView:bar]) paintTree(button);
 }
 %end
 
