@@ -1,6 +1,7 @@
 #import "SGRSearchDock.h"
 #import "SGRKit.h"
 #import "Core/SGCore.h"
+#import "Core/SGL10n.h"
 #import "Redesigned/Navbar/Navbar.h"
 
 static const CGFloat kHeight = 48, kGap = 8, kMargin = 8;
