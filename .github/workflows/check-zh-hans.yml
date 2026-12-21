@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   compile:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 40
     env:
       THEOS: ${{ github.workspace }}/theos
@@ -57,7 +57,7 @@ jobs:
           submodules: recursive
 
       - name: Install build tools
-        run: brew install make dpkg ldid
+        run: brew install make
 
       - name: Create temporary flag table for linking only
         shell: bash
@@ -75,7 +75,8 @@ jobs:
         run: bash scripts/check-layers.sh tweak/Sources
 
       - name: Compile and link tweak without packaging or IPA
-        run: env -u MAKELEVEL gmake -C tweak clean all
+        # This job builds for CI only. Use the runner's ad-hoc signer.
+        run: env -u MAKELEVEL gmake -C tweak clean all TARGET_CODESIGN=/usr/bin/codesign TARGET_CODESIGN_FLAGS="--sign -"
 
       - name: Compile appearance and settings harnesses
         run: |
