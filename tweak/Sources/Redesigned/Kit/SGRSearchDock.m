@@ -158,7 +158,7 @@ static void reconcileLocalDock(void) {
                             [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium]]
                   forState:UIControlStateNormal];
     dock->_close.tintColor = UIColor.whiteColor;
-    dock->_close.accessibilityLabel = NSLocalizedString(@"Cancel", nil);
+    dock->_close.accessibilityLabel = SGUseSimplifiedChinese() ? SGL(@"Cancel") : NSLocalizedString(@"Cancel", nil);
     [dock->_close addTarget:dock action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
     [dock addSubview:dock->_close];
     BOOL focused = field.isFirstResponder;
