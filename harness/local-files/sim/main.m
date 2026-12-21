@@ -191,3 +191,6 @@ int main(int argc, char *argv[]) {
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(SGHarnessApp.class));
     }
 }
+
+// No Spotify preferences in this standalone harness.
+NSString *SGString(NSString *key) { return @"en"; }

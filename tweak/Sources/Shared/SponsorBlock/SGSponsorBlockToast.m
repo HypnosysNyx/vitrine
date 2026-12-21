@@ -50,7 +50,7 @@
     [_blur.contentView addSubview:_label];
 
     _actionButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_actionButton setTitle:buttonTitle ?: @"Action" forState:UIControlStateNormal];
+    [_actionButton setTitle:SGL(buttonTitle ?: @"Action") forState:UIControlStateNormal];
     _actionButton.titleLabel.font = [UIFont systemFontOfSize:subheadline.pointSize weight:UIFontWeightBold];
     _actionButton.titleLabel.adjustsFontForContentSizeCategory = YES;
     UIColor *btnColor = [buttonTitle isEqualToString:@"Skip"]
@@ -157,13 +157,13 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
     if (mins >= 60) {
         NSInteger hours = mins / 60;
         mins %= 60;
-        if (mins == 0 && secs == 0) return [NSString stringWithFormat:@"%ldh", (long)hours];
-        if (secs == 0) return [NSString stringWithFormat:@"%ldh %ldm", (long)hours, (long)mins];
-        return [NSString stringWithFormat:@"%ldh %ldm %lds", (long)hours, (long)mins, (long)secs];
+        if (mins == 0 && secs == 0) return [NSString stringWithFormat:SGL(@"%ldh"), (long)hours];
+        if (secs == 0) return [NSString stringWithFormat:SGL(@"%ldh %ldm"), (long)hours, (long)mins];
+        return [NSString stringWithFormat:SGL(@"%ldh %ldm %lds"), (long)hours, (long)mins, (long)secs];
     }
-    if (mins == 0) return [NSString stringWithFormat:@"%lds", (long)secs];
-    if (secs == 0) return [NSString stringWithFormat:@"%ldm", (long)mins];
-    return [NSString stringWithFormat:@"%ldm %lds", (long)mins, (long)secs];
+    if (mins == 0) return [NSString stringWithFormat:SGL(@"%lds"), (long)secs];
+    if (secs == 0) return [NSString stringWithFormat:SGL(@"%ldm"), (long)mins];
+    return [NSString stringWithFormat:SGL(@"%ldm %lds"), (long)mins, (long)secs];
 }
 
 @implementation SGSponsorBlockToast
@@ -228,10 +228,10 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
 + (void)showWithCategory:(NSString *)category
                 duration:(NSTimeInterval)duration
              undoHandler:(void (^)(void))undoHandler {
-    NSString *name = SGSponsorBlockCategoryDisplayName(category);
+    NSString *name = SGL(SGSponsorBlockCategoryDisplayName(category));
     NSString *durStr = formatSegmentDuration(duration);
-    NSString *msg = durStr ? [NSString stringWithFormat:@"Skipped %@ (%@)", name, durStr]
-                           : [NSString stringWithFormat:@"Skipped %@", name];
+    NSString *msg = durStr ? [NSString stringWithFormat:SGL(@"Skipped %@ (%@)"), name, durStr]
+                           : [NSString stringWithFormat:SGL(@"Skipped %@"), name];
     NSTimeInterval undoTimeout = SGSponsorBlockToastDuration();
     [self showWithMessage:msg
               buttonTitle:@"Undo"
@@ -245,10 +245,10 @@ static NSString *formatSegmentDuration(NSTimeInterval duration) {
                    remaining:(NSTimeInterval)remaining
                  skipHandler:(void (^)(void))skipHandler {
     if (!segment.uuid.length) return;
-    NSString *name = SGSponsorBlockCategoryDisplayName(segment.category);
+    NSString *name = SGL(SGSponsorBlockCategoryDisplayName(segment.category));
     NSString *durStr = formatSegmentDuration(remaining);
     NSString *msg = durStr ? [NSString stringWithFormat:@"%@ (%@)", name, durStr]
-                           : [NSString stringWithFormat:@"%@ detected", name];
+                           : [NSString stringWithFormat:SGL(@"%@ detected"), name];
     NSTimeInterval promptPref = SGSponsorBlockPromptDuration();
     NSTimeInterval displaySeconds = (promptPref > 0 && promptPref < SGSponsorBlockPromptDurationInfinite) ? promptPref : 0;
     [self showWithMessage:msg

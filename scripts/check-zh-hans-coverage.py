@@ -143,7 +143,7 @@ assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGZHAutoEqCata
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGFillCell(cell, output[@\"name\"]")
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGAutoEqOutputName()")
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "_applying = headphone.path")
-assert contains('Shared/AudioEffects/AudioEffectsPresetsPage.m', 'builtIn ? SGT(name) : name')
+assert contains('Shared/AudioEffects/AudioEffectsPresetsPage.m', 'if (builtIn || [name isEqualToString:SGDSPBeforePresets]) name = SGL(name);')
 assert contains("Shared/AudioEffects/AudioEffectsPresetsPage.m", "SGDSPLoadBuiltInPreset(path.row)")
 
 # Follow-up 4: test real render entrypoints, not just dictionary presence.
@@ -473,3 +473,18 @@ for source in SRC.rglob("*"):
 print("PASS: all translation units using SGT/SGUseSimplifiedChinese import the header")
 
 print(f"PASS: {checked} screenshot strings resolve exactly; 31 localized language choices, guardrail-error fallback, duplicate-case protection, dynamic templates, and raw IDs checked")
+
+# beta.24: translate visible text only. The button behavior and DJ request are keyed on English.
+toast = (SRC / "Shared/SponsorBlock/SGSponsorBlockToast.m").read_text(encoding="utf-8")
+assert 'setTitle:SGL(buttonTitle ?: @"Action")' in toast
+assert '[buttonTitle isEqualToString:@"Skip"]' in toast
+assert 'stringWithFormat:SGL(@"Skipped %@ (%@)")' in toast
+assert TRANSLATIONS["Skipped %@ (%@)"] == "已跳过%@（%@）"
+assert TRANSLATIONS["Undo"] == "撤销"
+assert contains("Shared/Player/DJPick.x", 'SGPBString(1, @"Surprise me with a new mix based on my taste.")')
+assert contains("Shared/Player/DJQueue.x", 'title:@"Couldn\'t change DJ set"')
+assert contains("Shared/AlbumQueue/AlbumQueueMenu.x", "detail = SGT(detail);")
+assert TRANSLATIONS["Couldn't change DJ set"] == "无法切换 DJ 曲目组"
+assert 'SGLyricsFetchAgain(track)' in player_menu
+assert 'SGL(SGT(' not in (SRC / "Shared/Haptics/SGHapticRelay.m").read_text()
+print("PASS: beta.24 SponsorBlock, DJ notices, request payload and lyrics refresh")

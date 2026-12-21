@@ -106,7 +106,7 @@ static NSArray<NSString *> *userPresetNames(void) {
     BOOL builtIn = path.section == 0;
     NSString *name = (builtIn ? _builtIn : _mine)[(NSUInteger)path.row];
     if (builtIn || [name isEqualToString:SGDSPBeforePresets]) name = SGL(name);
-    SGFillCell(cell, builtIn ? SGT(name) : name, builtIn ? SGL(SGDSPBuiltInPresetDetail(path.row)) : nil, nil, nil);
+    SGFillCell(cell, name, builtIn ? SGL(SGDSPBuiltInPresetDetail(path.row)) : nil, nil, nil);
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     SGCheckCell(cell, [path isEqual:_picked], SGAccentMark());
     return cell;

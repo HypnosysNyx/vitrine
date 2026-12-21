@@ -49,6 +49,8 @@ NSString *SGLanguageOfSpotify(void) {
     // The .lproj Spotify loaded: "de", "fr-CA", "es-419", "pt" (Brazil's) and "pt-PT", "zh-Hans" and "zh-Hant".
     NSString *spotify = NSBundle.mainBundle.preferredLocalizations.firstObject;
     if (!spotify) return nil;
+    if ([spotify hasPrefix:@"zh-Hans-"] || [spotify isEqualToString:@"zh-CN"] ||
+        [spotify isEqualToString:@"zh-SG"]) return @"zh-Hans";
     if (indexOf(spotify) >= 0) return spotify;
     // A regional form reads the table of its language. Chinese does not: the traditional script is another table.
     NSString *language = [spotify componentsSeparatedByString:@"-"].firstObject;

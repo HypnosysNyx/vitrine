@@ -1251,3 +1251,6 @@ int main(int argc, char **argv) {
         return sg_failures ? 1 : 0;
     }
 }
+
+// No Spotify preferences in this standalone harness.
+NSString *SGString(NSString *key) { return @"en"; }

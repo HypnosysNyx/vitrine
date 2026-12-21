@@ -120,7 +120,7 @@ void SGHapticAddonExplain(NSString *feature) {
                                                             preferredStyle:UIAlertControllerStyleAlert];
     if (carried) {
         [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Install") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { SGHapticAddonShareSoon(); }]];
-        [alert addAction:[UIAlertAction actionWithTitle:SGL(SGT(@"Later")) style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:SGL(@"Later") style:UIAlertActionStyleCancel handler:nil]];
     } else {
         [alert addAction:[UIAlertAction actionWithTitle:SGL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
     }

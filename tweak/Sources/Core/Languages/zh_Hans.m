@@ -1437,7 +1437,7 @@ const char *const SGLanguage_zh_Hans[] = {
     "Pause all downloads?", "暂停所有下载？",
     "Pause the playlist download?", "暂停播放列表下载？",
     "Paused", "已暂停",
-    "Paused at %.0f percent", "已暂停，进度 %.0f%%",
+    "Paused at %.0f percent", "已暂停，进度为百分之 %.0f",
     "Pausing…", "正在暂停…",
     "Pixie Download Manager", "Pixie 下载管理器",
     "Pixie could not clear the whole log. Try again.", "Pixie 无法清除整个日志。请重试。",

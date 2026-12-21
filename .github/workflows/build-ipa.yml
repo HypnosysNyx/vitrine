@@ -97,8 +97,8 @@ jobs:
           with zipfile.ZipFile(p) as z:
               plist = plistlib.loads(z.read("Payload/Spotify.app/Info.plist"))
               version = plist.get("CFBundleShortVersionString")
-              if plist.get("CFBundleIdentifier") != "com.spotify.client" or version not in {"9.1.78", "9.1.88", "9.1.90"}:
-                  sys.exit("::error::Unsupported IPA bundle ID/version. Use Spotify 9.1.78, 9.1.88 or 9.1.90.")
+              if plist.get("CFBundleIdentifier") != "com.spotify.client" or version not in {"9.2.10", "9.1.90"}:
+                  sys.exit("::error::Unsupported IPA bundle ID/version. Use Spotify 9.2.10 or 9.1.90.")
           print(f"Verified Spotify {version} IPA identity and SHA256")
           PY
 

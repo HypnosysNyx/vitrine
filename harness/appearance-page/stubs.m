@@ -31,8 +31,4 @@ void SGDressPageBar(UIViewController *page) {}
 void SGUndressPageBar(UIViewController *page) {}
 void SGPlacePageBar(UIViewController *page) {}
 
-// No Logos navigation bar in the simulator page harness.
-void SGDressPageBar(UIViewController *page) {}
-void SGPlacePageBar(UIViewController *page) {}
-void SGUndressPageBar(UIViewController *page) {}
 NSInteger SGRGlassStyle(void) { return 0; }

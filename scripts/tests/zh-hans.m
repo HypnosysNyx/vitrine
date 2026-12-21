@@ -15,6 +15,7 @@ int main(int argc, const char **argv) {
         if (SGUseSimplifiedChinese() != hans || ![SGL(@"Lyrics") isEqualToString:@(argv[2])]) return 3;
         NSString *expected = hans ? @"翻译来源" : @"Translated by";
         if (![SGT(@"Translated by") isEqualToString:expected] || ![SGL(@"Translated by") isEqualToString:expected]) return 4;
+        if (![SGT(@"Lyrics") isEqualToString:@(argv[2])]) return 7;
         if (SGL(nil) || SGT(nil) || ![SGL(@"unknown-key") isEqualToString:@"unknown-key"]) return 5;
         if (hans && ![[NSString stringWithFormat:SGL(@"After %.0f s"), 5.0] isEqualToString:@"5 秒后"]) return 6;
         NSLog(@"PASS %@ / %@ / %@", chosen, SGL(@"Lyrics"), SGL(@"Translated by"));

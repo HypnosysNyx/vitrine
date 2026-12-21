@@ -197,3 +197,6 @@ int main(void) {
     }
     return 0;
 }
+
+// No Spotify preferences in this standalone harness.
+NSString *SGString(NSString *key) { return @"en"; }
