@@ -943,6 +943,10 @@ static BOOL canMoveRow(id self, SEL _cmd, UITableView *table, NSIndexPath *path)
 
 
 %ctor {
+    // Initialize before installing hooks. Array literals are not C constant initializers on older Clang.
+    sAhead = @[];
+    sQueue = @[];
+    sInjected = @[];
     if (!SGEnabled(SGKeyDJQueue)) return;
     %init;
     {

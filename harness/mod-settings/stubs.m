@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import "Core/SGCore.h"
 #import "Settings/SGModPage.h"
+#import "App/ModSearchPage.h"
 #import "Shared/LyricsTranslation/LyricsTranslation.h"
 
 extern BOOL SGHarnessWarning;
@@ -87,3 +88,9 @@ void SGHapticRelaySendLockArt(void) {}
 void SGDressPageBar(UIViewController *page) {}
 void SGPlacePageBar(UIViewController *page) {}
 void SGUndressPageBar(UIViewController *page) {}
+BOOL SGHapticEverywhereOffered(void) { return NO; }
+
+// This row-layout harness has no Spotify navigation stack or bottom search dock.
+// The tweak target compiles the real search controller and its glass dependencies.
+@implementation SGModSearchPage
+@end

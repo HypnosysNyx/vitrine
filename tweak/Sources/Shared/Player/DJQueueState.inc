@@ -13,7 +13,7 @@ static NSString *sSignature;
 
 // The DJ's tracks to come as last made up (what the player said, then what was kept after it), what the queue is
 // as it is put to the readers, and which of its tracks are the ones put in.
-static NSArray<SPTPlayerTrack *> *sAhead = @[], *sQueue = @[], *sInjected = @[];
+static NSArray<SPTPlayerTrack *> *sAhead, *sQueue, *sInjected;
 static id sAheadContext;
 // The uids of the DJ's tracks the page removed or that were queued by hand (hidden from its rows), and the tracks
 // (uri and uid) the player was already skipped past, once each.

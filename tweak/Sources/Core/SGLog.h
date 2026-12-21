@@ -15,7 +15,10 @@ void SGLogRemember(NSString *line);
 NSArray<NSDictionary *> *SGLogRecent(uint64_t after);
 uint64_t SGLogLastSeq(void);
 #else
-#define SGLog(fmt, ...) os_log_with_type(OS_LOG_DEFAULT, OS_LOG_TYPE_DEFAULT, "[spotifyglass] %{public}s", [NSString stringWithFormat:(fmt), ##__VA_ARGS__].UTF8String)
+#define SGLog(fmt, ...) do { \
+    NSString *sg_log_line_ = [NSString stringWithFormat:(fmt), ##__VA_ARGS__]; \
+    os_log_with_type(OS_LOG_DEFAULT, OS_LOG_TYPE_DEFAULT, "[spotifyglass] %{public}s", sg_log_line_.UTF8String); \
+} while (0)
 #endif
 
 // Long dumps, split into numbered parts under the unified log's size cap.
