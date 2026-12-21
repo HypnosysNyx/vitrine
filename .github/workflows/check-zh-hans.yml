@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   compile:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 40
     env:
       THEOS: ${{ github.workspace }}/theos
@@ -56,8 +56,22 @@ jobs:
           path: theos
           submodules: recursive
 
-      - name: Install build tools
-        run: brew install make
+      - name: Build GNU Make without Homebrew
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz -o make-4.4.1.tar.gz
+          printf '%s  %s\n' dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3 make-4.4.1.tar.gz \
+            | shasum -a 256 --check
+          tar -xzf make-4.4.1.tar.gz
+          cd make-4.4.1
+          ./configure --disable-nls --prefix="$RUNNER_TEMP/gnu-make" --program-prefix=g
+          /usr/bin/make -j "$(sysctl -n hw.ncpu)"
+          /usr/bin/make install
+          "$RUNNER_TEMP/gnu-make/bin/gmake" --version
+          printf '%s\n' "$RUNNER_TEMP/gnu-make/bin" >> "$GITHUB_PATH"
 
       - name: Create temporary flag table for linking only
         shell: bash
