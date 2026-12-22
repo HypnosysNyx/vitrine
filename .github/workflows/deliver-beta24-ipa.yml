@@ -1,0 +1,43 @@
+name: Deliver Vitrine beta.24 IPA as a direct download
+
+on:
+  push:
+    branches: [delivery/vitrine-beta24-ipa]
+    paths: [.github/workflows/deliver-beta24-ipa.yml]
+
+permissions:
+  actions: read
+
+jobs:
+  upload-ipa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve the successful beta.24 build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50943453515 --repo "$GITHUB_REPOSITORY" --name vitrine.ipa --dir dist
+
+      - name: Verify that the IPA is intact
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          from zipfile import ZipFile
+
+          with ZipFile("dist/vitrine-1.0.0-beta.24.ipa") as ipa:
+              damaged = ipa.testzip()
+              if damaged:
+                  raise SystemExit(f"Corrupted IPA member: {damaged}")
+              info = plistlib.loads(ipa.read("Payload/Spotify.app/Info.plist"))
+              if info["CFBundleIdentifier"] != "com.spotify.client" or info["CFBundleShortVersionString"] != "9.1.90":
+                  raise SystemExit("The IPA does not match the expected Spotify build.")
+          PY
+          sha256sum dist/vitrine-1.0.0-beta.24.ipa
+
+      - name: Upload IPA without wrapping it in ZIP
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: dist/vitrine-1.0.0-beta.24.ipa
+          if-no-files-found: error
+          archive: false
