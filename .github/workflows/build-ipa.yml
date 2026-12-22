@@ -43,7 +43,7 @@ jobs:
     # fork's existing SPOTIFY_IPA_URL secret, without exposing the URL in a PR.
     # Ordinary pushes keep doing registration-only, as before.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-ipa]'))
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
 
@@ -61,6 +61,9 @@ jobs:
           submodules: recursive
 
       - name: Install tools
+        timeout-minutes: 10
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           brew install make dpkg ldid
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
