@@ -16,10 +16,10 @@ on:
         required: false
         type: string
       runner:
-        description: "GitHub hosted Apple Silicon runner"
+        description: "GitHub hosted macOS runner"
         type: choice
         default: macos-26
-        options: [macos-26, macos-15]
+        options: [macos-26, macos-15, macos-15-intel]
       pixie:
         description: "Build in Pixie, the download manager (see docs/pixie.md)"
         default: false
@@ -66,12 +66,29 @@ jobs:
           submodules: recursive
 
       - name: Install tools
+        if: runner.arch == 'ARM64'
         timeout-minutes: 10
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           brew install make dpkg ldid
-          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+
+      - name: Install build tools with MacPorts
+        if: runner.arch == 'X64'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/MacPorts-2.12.7-15-Sequoia.pkg"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://distfiles.macports.org/MacPorts/MacPorts-2.12.7-15-Sequoia.pkg -o "$pkg"
+          pkgutil --check-signature "$pkg"
+          sudo installer -pkg "$pkg" -target /
+          sudo /opt/local/bin/port -N install gmake dpkg ldid
+          printf '%s\n' /opt/local/bin >> "$GITHUB_PATH"
+
+      - name: Install IPA repackaging tool
+        run: python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download and verify your supported Spotify IPA
         shell: bash
