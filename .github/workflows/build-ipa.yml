@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "Optional direct IPA URL (prefer SPOTIFY_IPA_URL repository secret)"
+        description: "Optional direct IPA URL (defaults to the SPOTIFY_IPA_URL repository secret)"
         required: false
         type: string
       ipa_sha256:
@@ -43,7 +43,7 @@ jobs:
     # fork's existing SPOTIFY_IPA_URL secret, without exposing the URL in a PR.
     # Ordinary pushes keep doing registration-only, as before.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-ipa]'))
-    runs-on: macos-15-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
 
@@ -72,12 +72,12 @@ jobs:
         shell: bash
         env:
           SECRET_IPA_URL: ${{ secrets.SPOTIFY_IPA_URL }}
-          FALLBACK_IPA_URL: ${{ inputs.ipa_url }}
+          INPUT_IPA_URL: ${{ inputs.ipa_url }}
           EXPECTED_IPA_SHA256: ${{ inputs.ipa_sha256 }}
           SECRET_IPA_SHA256: ${{ secrets.SPOTIFY_IPA_SHA256 }}
         run: |
           set -euo pipefail
-          IPA_URL="${SECRET_IPA_URL:-${FALLBACK_IPA_URL:-}}"
+          IPA_URL="${INPUT_IPA_URL:-${SECRET_IPA_URL:-}}"
           [ -n "$IPA_URL" ] || { echo "::error::Set SPOTIFY_IPA_URL repository secret or provide ipa_url."; exit 1; }
           case "$IPA_URL" in
             https://*) ;;
